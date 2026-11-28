@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use crate::config::{Config, MusicProviderKind};
 
+pub mod jellyfin;
 pub mod navidrome;
 
 /// A single track, independently of the upstream music service.
@@ -94,8 +95,8 @@ pub trait MusicProvider: Send + Sync {
 ///
 /// # Errors
 ///
-/// Returns [`ProviderError::NotConfigured`] while the Jellyfin adapter is not
-/// available yet.
+/// Returns [`ProviderError::NotConfigured`] when the selected provider lacks
+/// its required configuration values.
 pub fn build_provider(config: &Config) -> Result<Arc<dyn MusicProvider>, ProviderError> {
     match config.music_provider {
         MusicProviderKind::Navidrome => Ok(Arc::new(navidrome::NavidromeProvider::new(
@@ -103,6 +104,21 @@ pub fn build_provider(config: &Config) -> Result<Arc<dyn MusicProvider>, Provide
             config.navidrome_user.clone(),
             config.navidrome_password.clone(),
         ))),
-        MusicProviderKind::Jellyfin => Err(ProviderError::NotConfigured("jellyfin")),
+        MusicProviderKind::Jellyfin => {
+            let (Some(base), Some(user), Some(password), Some(public_base_url)) = (
+                config.jellyfin_url.as_deref(),
+                config.jellyfin_user.as_deref(),
+                config.jellyfin_password.as_deref(),
+                config.public_base_url.as_deref(),
+            ) else {
+                return Err(ProviderError::NotConfigured("jellyfin"));
+            };
+            Ok(Arc::new(jellyfin::JellyfinProvider::new(
+                base.to_owned(),
+                user.to_owned(),
+                password.to_owned(),
+                public_base_url.to_owned(),
+            )))
+        }
     }
 }

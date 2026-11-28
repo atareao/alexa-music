@@ -1,0 +1,348 @@
+//! Jellyfin REST adapter for the shared music provider contract.
+
+use std::sync::RwLock;
+
+use async_trait::async_trait;
+use reqwest::StatusCode;
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+
+use super::{Album, Artist, MusicProvider, Playlist, ProviderError, SearchResult, Song};
+
+const CLIENT_HEADER: &str = "MediaBrowser Client=\"AlexaBridge\", Device=\"Alexa\", DeviceId=\"alexa-bridge\", Version=\"0.2.3\", Token=\"\"";
+const TICKS_PER_SECOND: i64 = 10_000_000;
+
+#[derive(Debug, Clone)]
+struct Auth {
+    token: String,
+    user_id: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct AuthUser {
+    #[serde(default)]
+    id: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct AuthResponse {
+    #[serde(default)]
+    access_token: String,
+    #[serde(default)]
+    user: AuthUser,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct BaseItemDto {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(rename = "Type", default)]
+    item_type: String,
+    #[serde(default)]
+    album: Option<String>,
+    #[serde(default)]
+    album_artist: Option<String>,
+    #[serde(default)]
+    artist: Option<String>,
+    #[serde(default)]
+    run_time_ticks: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ItemsResponse<T> {
+    #[serde(default)]
+    items: Vec<T>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct PlaylistDto {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    song_count: Option<i64>,
+}
+
+/// Talks to a Jellyfin server with a cached user token.
+pub struct JellyfinProvider {
+    base: String,
+    user: String,
+    password: String,
+    public_base_url: String,
+    client: reqwest::Client,
+    auth: RwLock<Option<Auth>>,
+}
+
+impl JellyfinProvider {
+    /// Creates a provider for the given Jellyfin server and public bridge URL.
+    pub fn new(base: String, user: String, password: String, public_base_url: String) -> Self {
+        Self {
+            base,
+            user,
+            password,
+            public_base_url,
+            client: reqwest::Client::new(),
+            auth: RwLock::new(None),
+        }
+    }
+
+    /// Fetches an authenticated audio stream response for Alexa's `/stream/:id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::Upstream`] when Jellyfin rejects the request,
+    /// including after one reauthentication attempt.
+    pub async fn open_stream(&self, id: &str) -> Result<reqwest::Response, ProviderError> {
+        let template = format!(
+            "/Audio/{}/stream?static=true&audioCodec=mp3&userId={{userId}}",
+            urlencoding::encode(id)
+        );
+        self.get_response(&template).await
+    }
+
+    fn cached_auth(&self) -> Result<Option<Auth>, ProviderError> {
+        let guard = self
+            .auth
+            .read()
+            .map_err(|_| ProviderError::Upstream("auth cache unavailable".into()))?;
+        Ok(guard.as_ref().cloned())
+    }
+
+    fn clear_auth(&self) -> Result<(), ProviderError> {
+        let mut guard = self
+            .auth
+            .write()
+            .map_err(|_| ProviderError::Upstream("auth cache unavailable".into()))?;
+        *guard = None;
+        Ok(())
+    }
+
+    async fn auth(&self) -> Result<Auth, ProviderError> {
+        if let Some(auth) = self.cached_auth()? {
+            return Ok(auth);
+        }
+        self.authenticate().await
+    }
+
+    async fn authenticate(&self) -> Result<Auth, ProviderError> {
+        let payload = serde_json::json!({ "Username": self.user, "Pw": self.password });
+        let response = self
+            .client
+            .post(format!(
+                "{}/Users/AuthenticateByName",
+                self.base.trim_end_matches('/')
+            ))
+            .header("X-Emby-Authorization", CLIENT_HEADER)
+            .json(&payload)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| ProviderError::Upstream("authentication was rejected".into()))?;
+        let body: AuthResponse = response
+            .json()
+            .await
+            .map_err(|_| ProviderError::Upstream("authentication response was invalid".into()))?;
+        if body.access_token.is_empty() {
+            return Err(ProviderError::MissingField("AccessToken"));
+        }
+        if body.user.id.is_empty() {
+            return Err(ProviderError::MissingField("User.Id"));
+        }
+
+        let auth = Auth {
+            token: body.access_token,
+            user_id: body.user.id,
+        };
+        let mut guard = self
+            .auth
+            .write()
+            .map_err(|_| ProviderError::Upstream("auth cache unavailable".into()))?;
+        *guard = Some(auth.clone());
+        Ok(auth)
+    }
+
+    fn url_for(&self, template: &str, user_id: &str) -> String {
+        format!(
+            "{}{}",
+            self.base.trim_end_matches('/'),
+            template.replace("{userId}", &urlencoding::encode(user_id))
+        )
+    }
+
+    async fn get_response(&self, template: &str) -> Result<reqwest::Response, ProviderError> {
+        let auth = self.auth().await?;
+        let url = self.url_for(template, &auth.user_id);
+        let response = self
+            .client
+            .get(&url)
+            .header("X-Emby-Authorization", CLIENT_HEADER)
+            .header("X-Emby-Token", &auth.token)
+            .send()
+            .await
+            .map_err(|_| ProviderError::Upstream("upstream request failed".into()))?;
+
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.clear_auth()?;
+            let refreshed = self.authenticate().await?;
+            let url = self.url_for(template, &refreshed.user_id);
+            return self
+                .client
+                .get(&url)
+                .header("X-Emby-Authorization", CLIENT_HEADER)
+                .header("X-Emby-Token", &refreshed.token)
+                .send()
+                .await
+                .and_then(reqwest::Response::error_for_status)
+                .map_err(|_| {
+                    ProviderError::Upstream("upstream request failed after reauthentication".into())
+                });
+        }
+
+        response
+            .error_for_status()
+            .map_err(|_| ProviderError::Upstream("upstream request failed".into()))
+    }
+
+    async fn get_json<T: DeserializeOwned>(&self, template: &str) -> Result<T, ProviderError> {
+        self.get_response(template)
+            .await?
+            .json()
+            .await
+            .map_err(|_| ProviderError::Upstream("upstream response was invalid".into()))
+    }
+}
+
+fn map_song(item: BaseItemDto) -> Song {
+    Song {
+        id: item.id,
+        title: item.name,
+        artist: item
+            .album_artist
+            .or(item.artist)
+            .unwrap_or_else(|| "Artista desconocido".into()),
+        album: item.album,
+        duration: item.run_time_ticks.map(|ticks| ticks / TICKS_PER_SECOND),
+    }
+}
+
+fn map_album(item: BaseItemDto) -> Album {
+    Album {
+        id: item.id,
+        name: item.name,
+        artist: item.album_artist.or(item.artist),
+        song: None,
+    }
+}
+
+#[async_trait]
+impl MusicProvider for JellyfinProvider {
+    async fn search(&self, query: &str) -> Result<SearchResult, ProviderError> {
+        let template = format!(
+            "/Items?searchTerms={}&includeItemTypes=Audio,Album,Artist&recursive=true&limit=50&userId={{userId}}",
+            urlencoding::encode(query)
+        );
+        let response: ItemsResponse<BaseItemDto> = self.get_json(&template).await?;
+        let mut result = SearchResult::default();
+        for item in response.items {
+            match item.item_type.as_str() {
+                "Audio" => result.songs.push(map_song(item)),
+                "Album" | "MusicAlbum" => result.albums.push(map_album(item)),
+                "Artist" | "MusicArtist" => result.artists.push(Artist {
+                    id: item.id,
+                    name: item.name,
+                }),
+                _ => {}
+            }
+        }
+        Ok(result)
+    }
+
+    async fn list_albums(&self, size: usize, offset: usize) -> Result<Vec<Album>, ProviderError> {
+        let template = format!(
+            "/Items?includeItemTypes=Album&recursive=true&sortBy=SortName&startIndex={offset}&limit={size}&userId={{userId}}"
+        );
+        let response: ItemsResponse<BaseItemDto> = self.get_json(&template).await?;
+        Ok(response.items.into_iter().map(map_album).collect())
+    }
+
+    async fn list_artists(&self) -> Result<Vec<Artist>, ProviderError> {
+        let response: ItemsResponse<BaseItemDto> = self
+            .get_json("/Artists?recursive=true&userId={userId}")
+            .await?;
+        Ok(response
+            .items
+            .into_iter()
+            .map(|item| Artist {
+                id: item.id,
+                name: item.name,
+            })
+            .collect())
+    }
+
+    async fn list_playlists(&self) -> Result<Vec<Playlist>, ProviderError> {
+        let response: ItemsResponse<PlaylistDto> =
+            self.get_json("/Playlists?userId={userId}").await?;
+        Ok(response
+            .items
+            .into_iter()
+            .map(|item| Playlist {
+                id: item.id,
+                name: item.name,
+                song_count: item.song_count,
+            })
+            .collect())
+    }
+
+    async fn get_album_songs(&self, id: &str) -> Result<Vec<Song>, ProviderError> {
+        let template = format!(
+            "/Items?parentId={}&includeItemTypes=Audio&recursive=true&userId={{userId}}",
+            urlencoding::encode(id)
+        );
+        let response: ItemsResponse<BaseItemDto> = self.get_json(&template).await?;
+        Ok(response.items.into_iter().map(map_song).collect())
+    }
+
+    async fn get_artist_songs(&self, id: &str) -> Result<Vec<Song>, ProviderError> {
+        let template = format!(
+            "/Items?artistIds={}&includeItemTypes=Audio&recursive=true&userId={{userId}}",
+            urlencoding::encode(id)
+        );
+        let response: ItemsResponse<BaseItemDto> = self.get_json(&template).await?;
+        Ok(response.items.into_iter().map(map_song).collect())
+    }
+
+    async fn get_playlist_songs(&self, id: &str) -> Result<Vec<Song>, ProviderError> {
+        let template = format!(
+            "/Playlists/{}/Items?userId={{userId}}",
+            urlencoding::encode(id)
+        );
+        let response: ItemsResponse<BaseItemDto> = self.get_json(&template).await?;
+        Ok(response.items.into_iter().map(map_song).collect())
+    }
+
+    async fn random_songs(&self, size: usize) -> Result<Vec<Song>, ProviderError> {
+        // The Jellyfin 10.11.0 and 12.4.0 OpenAPI specs have no /Items/Random
+        // path; the documented equivalent is /Items with sortBy=Random.
+        let template = format!(
+            "/Items?sortBy=Random&includeItemTypes=Audio&recursive=true&limit={size}&userId={{userId}}"
+        );
+        let response: ItemsResponse<BaseItemDto> = self.get_json(&template).await?;
+        Ok(response.items.into_iter().map(map_song).collect())
+    }
+
+    fn stream_url(&self, song_id: &str) -> String {
+        format!(
+            "{}/stream/{}",
+            self.public_base_url.trim_end_matches('/'),
+            urlencoding::encode(song_id)
+        )
+    }
+}
