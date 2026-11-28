@@ -496,6 +496,18 @@ fn stream_url_uses_public_base_without_secrets() {
     }
 }
 
+#[test]
+fn stream_url_is_the_public_root_plus_the_stream_path() {
+    let provider = JellyfinProvider::new(
+        "http://jf.internal".into(),
+        "user".into(),
+        "secret".into(),
+        "https://host.example".into(),
+    );
+
+    assert_eq!(provider.stream_url("s1"), "https://host.example/stream/s1");
+}
+
 #[tokio::test]
 async fn open_stream_sends_the_token_in_a_header() {
     let server = MockJellyfin::start(MockMode::Normal).await;

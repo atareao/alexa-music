@@ -49,6 +49,7 @@ fn valid_public_base_url(raw: &str) -> bool {
     reqwest::Url::parse(raw).is_ok_and(|url| {
         url.scheme() == "https"
             && url.host_str().is_some_and(|host| !host.is_empty())
+            && url.path() == "/"
             && url.username().is_empty()
             && url.password().is_none()
             && url.query().is_none()
@@ -379,6 +380,22 @@ mod tests {
                 assert!(!value.contains("secret"));
                 assert!(!value.contains("user"));
                 assert!(!value.contains("alexa.example"));
+            }
+            other => panic!("unexpected config: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn public_base_url_with_a_path_is_rejected_and_redacted() {
+        let mut entries = jellyfin_required().to_vec();
+        entries[4] = ("PUBLIC_BASE_URL", "https://host.example/prefix");
+
+        let config = Config::from_env_source(source(&entries));
+
+        match config {
+            Err(ConfigError::InvalidPublicBaseUrl(value)) => {
+                assert!(!value.contains("host.example"));
+                assert!(!value.contains("prefix"));
             }
             other => panic!("unexpected config: {other:?}"),
         }
