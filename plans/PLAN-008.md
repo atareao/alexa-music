@@ -41,19 +41,19 @@
 
 ## Pasos
 
-- [ ] Step 1: RED — tests de configuración (`MUSIC_PROVIDER`).
-- [ ] Step 2: GREEN — `src/config.rs` validado.
-- [ ] Step 3: RED — tests del trait y proveedor falso.
-- [ ] Step 4: GREEN — `src/provider/mod.rs`.
-- [ ] Step 5: RED — tests de paridad Navidrome.
-- [ ] Step 6: GREEN — adaptador Navidrome tras el trait.
-- [ ] Step 7: RED — tests del adaptador Jellyfin.
-- [ ] Step 8: GREEN — `src/provider/jellyfin.rs`.
-- [ ] Step 9: RED — tests de `/stream/:id` y URL sin secretos.
-- [ ] Step 10: GREEN — proxy autenticado en `src/app.rs`.
-- [ ] Step 11: REFACTOR — migrar 13 handlers y ~53 tests a `Arc<dyn MusicProvider>`.
-- [ ] Step 12: Docs y release `v0.2.3`.
-- [ ] Step 13: Auditoría `@rust-reviewer` y correcciones.
+- [x] Step 1: RED — tests de configuración (`MUSIC_PROVIDER`).
+- [x] Step 2: GREEN — `src/config.rs` validado.
+- [x] Step 3: RED — tests del trait y proveedor falso.
+- [x] Step 4: GREEN — `src/provider/mod.rs`.
+- [x] Step 5: RED — tests de paridad Navidrome.
+- [x] Step 6: GREEN — adaptador Navidrome tras el trait.
+- [x] Step 7: RED — tests del adaptador Jellyfin.
+- [x] Step 8: GREEN — `src/provider/jellyfin.rs`.
+- [x] Step 9: RED — tests de `/stream/:id` y URL sin secretos.
+- [x] Step 10: GREEN — proxy autenticado en `src/app.rs`.
+- [x] Step 11: REFACTOR — migrar 13 handlers y ~53 tests a `Arc<dyn MusicProvider>`.
+- [x] Step 12: Docs y release `v0.2.3`.
+- [x] Step 13: Auditoría `@rust-reviewer` y correcciones.
 - [ ] Step 14: Deploy en co1 con Navidrome y prueba controlada con Jellyfin; verificar Echo.
 - [ ] Step 15: Archivar OpenSpec y marcar plan como `PLAN-008-ARCHIVED.md`.
 
@@ -67,4 +67,7 @@
 
 ## Estado final
 
-Pendiente de ejecución.
+- Implementado en `feature/music-provider-abstraction` (commits `3df2e3d`, `854ae7c`, `e5cd8c1`, `6c7a1f1`, `a256b12`, `362e00a`, `187a7d2`, `5f3cc4f`).
+- 145 tests en verde; `cargo check`, `cargo clippy --all-targets -- -D warnings` y `cargo fmt -- --check` limpios.
+- Auditoría `@rust-reviewer` ✅ APROBADA; corregidos 2 hallazgos críticos, 1 alto y 8 medios/bajos.
+- Pendiente: PR a `development`, release `v0.2.3`, deploy en co1 con Navidrome, prueba de Jellyfin en staging y archivado del plan/OpenSpec.
