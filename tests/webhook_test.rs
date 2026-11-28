@@ -340,8 +340,7 @@ fn model_declares_play_random_intent() {
 
     assert!(
         names.contains(&"PlayRandomIntent"),
-        "PlayRandomIntent missing from interaction model. Found: {:?}",
-        names
+        "PlayRandomIntent missing from interaction model. Found: {names:?}"
     );
 }
 
@@ -361,8 +360,7 @@ fn model_declares_play_random_artist_intent() {
 
     assert!(
         names.contains(&"PlayRandomArtistIntent"),
-        "PlayRandomArtistIntent missing from interaction model. Found: {:?}",
-        names
+        "PlayRandomArtistIntent missing from interaction model. Found: {names:?}"
     );
 }
 
@@ -382,7 +380,6 @@ fn model_declares_play_random_playlist_intent() {
 
     assert!(
         names.contains(&"PlayRandomPlaylistIntent"),
-        "PlayRandomPlaylistIntent missing from interaction model. Found: {:?}",
-        names
+        "PlayRandomPlaylistIntent missing from interaction model. Found: {names:?}"
     );
 }
