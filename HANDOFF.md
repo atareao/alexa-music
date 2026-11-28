@@ -1,7 +1,7 @@
 # HANDOFF — Alexa-Navidrome Bridge
 
 ## Estado
-- Feature multi-proveedor (issue #57, `plans/PLAN-008.md`, change `music-provider-abstraction`): implementada en `feature/music-provider-abstraction`; HEAD `5f3cc4f`; 145 tests en verde (96+7+1+16+7+4+14); `cargo check`, `cargo clippy --all-targets -- -D warnings` y `cargo fmt -- --check` limpios; auditoría `@rust-reviewer` ✅ APROBADA. Pendiente: PR a `development`, release `v0.2.3` y deploy/verificación en co1.
+- Feature multi-proveedor (issue #57, `plans/PLAN-008.md`, change `music-provider-abstraction`): PRs #58 y #59 **MERGED**; release/tag anotado `v0.2.3` publicado en GHCR (workflow ✅); 145 tests en verde (96+7+1+16+7+4+14); `cargo check`, `cargo clippy --all-targets -- -D warnings` y `cargo fmt -- --check` limpios; auditoría `@rust-reviewer` ✅ APROBADA. Pendiente: deploy en co1 manteniendo `MUSIC_PROVIDER=navidrome`, prueba de Jellyfin en staging y archivado del OpenSpec/PLAN-008.
 - Release/tag anotado `v0.2.2` sobre el commit de PR #53; imagen `ghcr.io/atareao/alexa-music:v0.2.2` desplegada en co1 y verificada el 28-11-2026: `/health` 200 y `/webhook` sin firma 401.
 - 110 tests en verde (85+7+4+14) tras el merge; `cargo check`, `cargo clippy --all-targets -- -D warnings` y `cargo fmt -- --check` limpios; auditoría ✅ APROBADA.
 - PR #43 y #45 **MERGED** en `development` (merge commits `b7b3f7e` y `32fdef2`); conflicto de `HANDOFF.md` resuelto en `af5ee45`. HEAD de `development` `88f07ca` (tras PR #53 y #54).
