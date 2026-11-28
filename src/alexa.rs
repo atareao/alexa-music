@@ -1,8 +1,8 @@
 //! Alexa Skills Kit request/response types and response constructors.
 
 use crate::config::Config;
+use crate::provider::{MusicProvider, SearchResult, Song};
 use crate::state::{peek_queue, set_queue, update_queue, AppState, PlaybackQueue};
-use crate::subsonic::{Search3Result, Song, SubsonicClient};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tracing::{debug, error, info, warn};
@@ -436,7 +436,7 @@ fn build_stop_response(speech: Option<&str>) -> AlexaResponse {
 fn start_queue(
     req: &AlexaRequest,
     tracks: &[Song],
-    client: &SubsonicClient,
+    client: &dyn MusicProvider,
     state: &AppState,
     confirmation: impl FnOnce(&Song) -> String,
     empty_message: &str,
@@ -479,7 +479,7 @@ fn start_queue(
 /// this function only logs the mismatch and returns an empty response.
 pub async fn handle_request(
     req: &AlexaRequest,
-    client: &SubsonicClient,
+    client: &dyn MusicProvider,
     state: &AppState,
     config: &Config,
 ) -> AlexaResponse {
@@ -526,6 +526,13 @@ pub async fn handle_request(
             "AMAZON.NavigateHomeIntent" => handle_navigate_home(),
             "AMAZON.ShuffleOnIntent" => handle_shuffle(req, state, true).await,
             "AMAZON.ShuffleOffIntent" => handle_shuffle(req, state, false).await,
+            "PlayRandomIntent" => handle_play_random(req, client, state).await,
+            "PlayRandomArtistIntent" => {
+                handle_play_random_artist(req, &intent.slots, client, state).await
+            }
+            "PlayRandomPlaylistIntent" => {
+                handle_play_random_playlist(req, &intent.slots, client, state).await
+            }
             other => {
                 warn!(intent = other, "unsupported intent");
                 speak("No he reconocido esa solicitud.", true)
@@ -578,8 +585,8 @@ pub fn handle_navigate_home() -> AlexaResponse {
 }
 
 /// Lists the first page of albums, keeping the pagination cursor in session.
-pub async fn handle_list_albums(client: &SubsonicClient) -> AlexaResponse {
-    match client.get_album_list(PAGE_SIZE, 0).await {
+pub async fn handle_list_albums(client: &dyn MusicProvider) -> AlexaResponse {
+    match client.list_albums(PAGE_SIZE, 0).await {
         Ok(albums) if albums.is_empty() => speak("No tengo álbumes en la biblioteca.", true),
         Ok(albums) => {
             let items: Vec<String> = albums.into_iter().map(|album| album.name).collect();
@@ -591,15 +598,15 @@ pub async fn handle_list_albums(client: &SubsonicClient) -> AlexaResponse {
             speak_with_session(&text, &next)
         }
         Err(err) => {
-            error!(error = %err, "getAlbumList2 failed");
+            error!(error = %err, "provider list albums failed");
             speak("No he podido consultar tus álbumes.", true)
         }
     }
 }
 
 /// Lists the first page of artists, keeping the pagination cursor in session.
-pub async fn handle_list_artists(client: &SubsonicClient) -> AlexaResponse {
-    match client.get_artists().await {
+pub async fn handle_list_artists(client: &dyn MusicProvider) -> AlexaResponse {
+    match client.list_artists().await {
         Ok(artists) if artists.is_empty() => speak("No tengo artistas en la biblioteca.", true),
         Ok(artists) => {
             let items: Vec<String> = artists.into_iter().map(|artist| artist.name).collect();
@@ -618,8 +625,8 @@ pub async fn handle_list_artists(client: &SubsonicClient) -> AlexaResponse {
 }
 
 /// Lists the first page of playlists, keeping the pagination cursor in session.
-pub async fn handle_list_playlists(client: &SubsonicClient) -> AlexaResponse {
-    match client.get_playlists().await {
+pub async fn handle_list_playlists(client: &dyn MusicProvider) -> AlexaResponse {
+    match client.list_playlists().await {
         Ok(playlists) if playlists.is_empty() => speak("No tengo listas de reproducción.", true),
         Ok(playlists) => {
             let items: Vec<String> = playlists
@@ -641,26 +648,26 @@ pub async fn handle_list_playlists(client: &SubsonicClient) -> AlexaResponse {
 }
 
 /// Re-reads the next page from Navidrome using the stored session cursor.
-pub async fn handle_more_listing(req: &AlexaRequest, client: &SubsonicClient) -> AlexaResponse {
+pub async fn handle_more_listing(req: &AlexaRequest, client: &dyn MusicProvider) -> AlexaResponse {
     let Some(cursor) = cursor_from_request(req) else {
         return speak("Dime primero qué quieres listar.", true);
     };
     let items: Vec<String> = match cursor.kind.as_str() {
-        "albums" => match client.get_album_list(cursor.offset + PAGE_SIZE, 0).await {
+        "albums" => match client.list_albums(cursor.offset + PAGE_SIZE, 0).await {
             Ok(albums) => albums.into_iter().map(|album| album.name).collect(),
             Err(err) => {
-                error!(error = %err, "getAlbumList2 failed");
+                error!(error = %err, "provider list albums failed");
                 return speak("No he podido consultar tus álbumes.", true);
             }
         },
-        "artists" => match client.get_artists().await {
+        "artists" => match client.list_artists().await {
             Ok(artists) => artists.into_iter().map(|artist| artist.name).collect(),
             Err(err) => {
                 error!(error = %err, "getArtists failed");
                 return speak("No he podido consultar tus artistas.", true);
             }
         },
-        "playlists" => match client.get_playlists().await {
+        "playlists" => match client.list_playlists().await {
             Ok(playlists) => playlists
                 .into_iter()
                 .map(|playlist| playlist.name)
@@ -694,10 +701,11 @@ pub fn sanitize_search_query(query: &str) -> String {
     ];
     let mut q = query;
     loop {
+        let lowered = q.to_lowercase();
         let mut stripped = false;
         for prefix in prefixes {
-            if let Some(rest) = q.strip_prefix(prefix) {
-                q = rest;
+            if lowered.starts_with(*prefix) {
+                q = &q[prefix.len()..];
                 stripped = true;
                 break;
             }
@@ -713,11 +721,28 @@ pub fn sanitize_search_query(query: &str) -> String {
     }
 }
 
+/// Lowercases a search term and strips Spanish vowel diacritics; `ñ` stays distinct.
+fn normalize_for_playlist_search(value: &str) -> String {
+    value
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' => 'a',
+            'é' => 'e',
+            'í' => 'i',
+            'ó' => 'o',
+            'ú' => 'u',
+            'ü' => 'u',
+            other => other,
+        })
+        .collect()
+}
+
 /// Searches songs, albums and artists (in that priority order) and plays the first track.
 pub async fn handle_play_music(
     req: &AlexaRequest,
     slots: &HashMap<String, Slot>,
-    client: &SubsonicClient,
+    client: &dyn MusicProvider,
     state: &AppState,
 ) -> AlexaResponse {
     let Some(query) = slot_value(slots, "Query").or_else(|| slot_value(slots, "SearchQuery"))
@@ -730,10 +755,10 @@ pub async fn handle_play_music(
     };
 
     let search_query = sanitize_search_query(query);
-    let results = match client.search3(&search_query).await {
+    let results = match client.search(&search_query).await {
         Ok(results) => results,
         Err(err) => {
-            error!(error = %err, query, "search3 failed");
+            error!(error = %err, query, "provider search failed");
             return speak(
                 "No he podido buscar en tu biblioteca. Inténtalo de nuevo.",
                 true,
@@ -741,7 +766,7 @@ pub async fn handle_play_music(
         }
     };
 
-    let Search3Result {
+    let SearchResult {
         songs,
         albums,
         artists,
@@ -757,7 +782,7 @@ pub async fn handle_play_music(
             expanded_songs = album.song.as_ref().map_or(0, Vec::len),
             "loading album tracks"
         );
-        match client.get_album(&album.id).await {
+        match client.get_album_songs(&album.id).await {
             Ok(tracks) => tracks,
             Err(err) => {
                 error!(error = %err, album_id = %album.id, "getAlbum failed");
@@ -769,7 +794,7 @@ pub async fn handle_play_music(
         }
     } else if let Some(artist) = artists.first() {
         info!(artist_id = %artist.id, artist = %artist.name, "loading top songs");
-        match client.get_artist_top_songs(&artist.id).await {
+        match client.get_artist_songs(&artist.id).await {
             Ok(tracks) => tracks,
             Err(err) => {
                 error!(error = %err, artist_id = %artist.id, "getTopSongs failed");
@@ -801,7 +826,7 @@ pub async fn handle_play_music(
 pub async fn handle_play_playlist(
     req: &AlexaRequest,
     slots: &HashMap<String, Slot>,
-    client: &SubsonicClient,
+    client: &dyn MusicProvider,
     state: &AppState,
 ) -> AlexaResponse {
     let Some(query) = slot_value(slots, "Playlist") else {
@@ -809,7 +834,7 @@ pub async fn handle_play_playlist(
         return speak("No he entendido qué lista quieres escuchar.", true);
     };
 
-    let playlists = match client.get_playlists().await {
+    let playlists = match client.list_playlists().await {
         Ok(playlists) => playlists,
         Err(err) => {
             error!(error = %err, "getPlaylists failed");
@@ -821,10 +846,10 @@ pub async fn handle_play_playlist(
     };
 
     let search_query = sanitize_search_query(query);
-    let needle = search_query.to_lowercase();
+    let needle = normalize_for_playlist_search(&search_query);
     let Some(playlist) = playlists
         .iter()
-        .find(|playlist| playlist.name.to_lowercase().contains(&needle))
+        .find(|playlist| normalize_for_playlist_search(&playlist.name).contains(&needle))
     else {
         warn!(query, "no playlist matched the spoken name");
         return speak("No he encontrado esa lista de reproducción.", true);
@@ -832,14 +857,171 @@ pub async fn handle_play_playlist(
     info!(
         playlist_id = %playlist.id,
         playlist = %playlist.name,
-        song_count = ?playlist.songCount,
+        song_count = ?playlist.song_count,
         "loading playlist tracks"
     );
 
-    let tracks = match client.get_playlist(&playlist.id).await {
+    let tracks = match client.get_playlist_songs(&playlist.id).await {
         Ok(tracks) => tracks,
         Err(err) => {
             error!(error = %err, playlist_id = %playlist.id, "getPlaylist failed");
+            return speak(
+                "No he podido cargar la lista de reproducción. Inténtalo de nuevo.",
+                true,
+            );
+        }
+    };
+
+    start_queue(
+        req,
+        &tracks,
+        client,
+        state,
+        |_song| {
+            let name = playlist.name.as_str();
+            format!("Reproduciendo la lista {name}.")
+        },
+        "La lista de reproducción está vacía.",
+    )
+}
+
+/// Plays a random selection of songs from the library.
+pub async fn handle_play_random(
+    req: &AlexaRequest,
+    client: &dyn MusicProvider,
+    state: &AppState,
+) -> AlexaResponse {
+    let tracks = match client.random_songs(50).await {
+        Ok(tracks) => tracks,
+        Err(err) => {
+            error!(error = %err, "getRandomSongs failed");
+            return speak(
+                "No he podido cargar canciones aleatorias. Inténtalo de nuevo.",
+                true,
+            );
+        }
+    };
+
+    if tracks.is_empty() {
+        return speak("No hay canciones para reproducir aleatoriamente.", true);
+    }
+
+    start_queue(
+        req,
+        &tracks,
+        client,
+        state,
+        |song| {
+            let title = song.title.as_str();
+            let artist = song.artist.as_str();
+            format!("Reproduciendo aleatorio: {title} de {artist}.")
+        },
+        "No hay canciones disponibles.",
+    )
+}
+
+/// Plays songs from a randomly selected artist matching the spoken name.
+pub async fn handle_play_random_artist(
+    req: &AlexaRequest,
+    slots: &HashMap<String, Slot>,
+    client: &dyn MusicProvider,
+    state: &AppState,
+) -> AlexaResponse {
+    let Some(query) = slot_value(slots, "Artist") else {
+        warn!("PlayRandomArtistIntent received no Artist slot");
+        return speak("No he entendido qué artista quieres escuchar.", true);
+    };
+
+    let search_query = sanitize_search_query(query);
+    let results = match client.search(&search_query).await {
+        Ok(results) => results,
+        Err(err) => {
+            error!(error = %err, query, "provider search failed");
+            return speak(
+                "No he podido buscar en tu biblioteca. Inténtalo de nuevo.",
+                true,
+            );
+        }
+    };
+
+    let Some(artist) = results.artists.first() else {
+        warn!(query, "no artist matched the spoken name");
+        return speak("No he encontrado ese artista.", true);
+    };
+    info!(
+        artist_id = %artist.id,
+        artist = %artist.name,
+        "loading artist songs"
+    );
+
+    let tracks = match client.get_artist_songs(&artist.id).await {
+        Ok(tracks) => tracks,
+        Err(err) => {
+            error!(error = %err, artist_id = %artist.id, "getArtistSongs failed");
+            return speak(
+                "No he podido cargar las canciones de ese artista. Inténtalo de nuevo.",
+                true,
+            );
+        }
+    };
+
+    start_queue(
+        req,
+        &tracks,
+        client,
+        state,
+        |song| {
+            let title = song.title.as_str();
+            let artist_name = song.artist.as_str();
+            format!("Reproduciendo {title} de {artist_name}.")
+        },
+        "No he encontrado canciones de ese artista.",
+    )
+}
+
+/// Plays songs from a randomly selected playlist matching the spoken name.
+pub async fn handle_play_random_playlist(
+    req: &AlexaRequest,
+    slots: &HashMap<String, Slot>,
+    client: &dyn MusicProvider,
+    state: &AppState,
+) -> AlexaResponse {
+    let Some(query) = slot_value(slots, "Playlist") else {
+        warn!("PlayRandomPlaylistIntent received no Playlist slot");
+        return speak("No he entendido qué playlist quieres escuchar.", true);
+    };
+
+    let playlists = match client.list_playlists().await {
+        Ok(playlists) => playlists,
+        Err(err) => {
+            error!(error = %err, "getPlaylists failed");
+            return speak(
+                "No he podido consultar tus listas de reproducción. Inténtalo de nuevo.",
+                true,
+            );
+        }
+    };
+
+    let search_query = sanitize_search_query(query);
+    let needle = normalize_for_playlist_search(&search_query);
+    let Some(playlist) = playlists
+        .iter()
+        .find(|playlist| normalize_for_playlist_search(&playlist.name).contains(&needle))
+    else {
+        warn!(query, "no playlist matched the spoken name");
+        return speak("No he encontrado esa lista de reproducción.", true);
+    };
+    info!(
+        playlist_id = %playlist.id,
+        playlist = %playlist.name,
+        song_count = ?playlist.song_count,
+        "loading playlist tracks"
+    );
+
+    let tracks = match client.get_playlist_songs(&playlist.id).await {
+        Ok(tracks) => tracks,
+        Err(err) => {
+            error!(error = %err, playlist_id = %playlist.id, "getPlaylistSongs failed");
             return speak(
                 "No he podido cargar la lista de reproducción. Inténtalo de nuevo.",
                 true,
@@ -864,7 +1046,7 @@ pub async fn handle_play_playlist(
 pub async fn handle_next(
     req: &AlexaRequest,
     state: &AppState,
-    client: &SubsonicClient,
+    client: &dyn MusicProvider,
 ) -> AlexaResponse {
     let device = device_id_or_default(req);
     let mut advanced = false;
@@ -894,7 +1076,7 @@ pub async fn handle_next(
 pub async fn handle_previous(
     req: &AlexaRequest,
     state: &AppState,
-    client: &SubsonicClient,
+    client: &dyn MusicProvider,
 ) -> AlexaResponse {
     let device = device_id_or_default(req);
     let mut moved = false;
@@ -930,7 +1112,7 @@ pub fn handle_pause_stop_cancel() -> AlexaResponse {
 pub async fn handle_resume(
     req: &AlexaRequest,
     state: &AppState,
-    client: &SubsonicClient,
+    client: &dyn MusicProvider,
 ) -> AlexaResponse {
     let device = device_id_or_default(req);
     let queue = peek_queue(state, device);
@@ -983,7 +1165,7 @@ pub async fn handle_shuffle(req: &AlexaRequest, state: &AppState, on: bool) -> A
 pub async fn handle_playback_nearly_finished(
     req: &AlexaRequest,
     state: &AppState,
-    client: &SubsonicClient,
+    client: &dyn MusicProvider,
 ) -> AlexaResponse {
     let RequestBody::PlaybackNearlyFinished(event) = &req.request else {
         warn!("nearly-finished handler called with the wrong request type");
@@ -1432,8 +1614,12 @@ mod tests {
                 .clone()
         }
 
-        fn client(&self) -> SubsonicClient {
-            SubsonicClient::new(self.base.clone(), "user".into(), "password".into())
+        fn client(&self) -> crate::provider::navidrome::NavidromeProvider {
+            crate::provider::navidrome::NavidromeProvider::new(
+                self.base.clone(),
+                "user".into(),
+                "password".into(),
+            )
         }
     }
 
@@ -1449,13 +1635,100 @@ mod tests {
 
     fn test_config() -> Config {
         Config {
+            music_provider: crate::config::MusicProviderKind::Navidrome,
             navidrome_url: "http://127.0.0.1:1".into(),
             navidrome_user: "user".into(),
             navidrome_password: "password".into(),
+            jellyfin_url: None,
+            jellyfin_user: None,
+            jellyfin_password: None,
+            public_base_url: None,
             alexa_skill_id: None,
             port: 3000,
             skip_signature_verification: true,
         }
+    }
+
+    struct FakeProvider;
+
+    #[async_trait::async_trait]
+    impl crate::provider::MusicProvider for FakeProvider {
+        async fn search(
+            &self,
+            _query: &str,
+        ) -> Result<crate::provider::SearchResult, crate::provider::ProviderError> {
+            Ok(crate::provider::SearchResult::default())
+        }
+
+        async fn list_albums(
+            &self,
+            _size: usize,
+            _offset: usize,
+        ) -> Result<Vec<crate::provider::Album>, crate::provider::ProviderError> {
+            Ok(vec![crate::provider::Album {
+                id: "fake-a1".into(),
+                name: "Fake Album".into(),
+                artist: None,
+                song: None,
+            }])
+        }
+
+        async fn list_artists(
+            &self,
+        ) -> Result<Vec<crate::provider::Artist>, crate::provider::ProviderError> {
+            Ok(Vec::new())
+        }
+
+        async fn list_playlists(
+            &self,
+        ) -> Result<Vec<crate::provider::Playlist>, crate::provider::ProviderError> {
+            Ok(Vec::new())
+        }
+
+        async fn get_album_songs(
+            &self,
+            _id: &str,
+        ) -> Result<Vec<crate::provider::Song>, crate::provider::ProviderError> {
+            Ok(Vec::new())
+        }
+
+        async fn get_artist_songs(
+            &self,
+            _id: &str,
+        ) -> Result<Vec<crate::provider::Song>, crate::provider::ProviderError> {
+            Ok(Vec::new())
+        }
+
+        async fn get_playlist_songs(
+            &self,
+            _id: &str,
+        ) -> Result<Vec<crate::provider::Song>, crate::provider::ProviderError> {
+            Ok(Vec::new())
+        }
+
+        async fn random_songs(
+            &self,
+            _size: usize,
+        ) -> Result<Vec<crate::provider::Song>, crate::provider::ProviderError> {
+            Ok(Vec::new())
+        }
+
+        fn stream_url(&self, _song_id: &str) -> String {
+            "https://fake.example/stream/s1".into()
+        }
+    }
+
+    #[tokio::test]
+    async fn handle_request_uses_the_music_provider_trait() {
+        let request = parse(intent_payload_named("ListAlbumsIntent", json!({})));
+
+        let response = handle_request(&request, &FakeProvider, &test_state(), &test_config()).await;
+        let value = serde_json::to_value(response).unwrap();
+
+        assert!(value["response"]["outputSpeech"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Fake Album"));
     }
 
     fn device_payload(request: Value) -> Value {
@@ -1767,6 +2040,238 @@ mod tests {
         let request = parse(intent_payload_named(
             "PlayPlaylistIntent",
             json!({ "Playlist": { "name": "Playlist", "value": "favor" } }),
+        ));
+
+        let value = serde_json::to_value(
+            handle_request(&request, &server.client(), &state, &test_config()).await,
+        )
+        .unwrap();
+
+        assert_eq!(
+            value["response"]["outputSpeech"]["text"],
+            "Reproduciendo la lista Favoritas."
+        );
+        assert_eq!(
+            value["response"]["directives"][0]["audioItem"]["stream"]["token"],
+            "track-p1-s1"
+        );
+    }
+
+    #[tokio::test]
+    async fn handle_play_playlist_matches_accented_spoken_name() {
+        let server = MockServer::start(vec![
+            (
+                "getPlaylists",
+                json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "playlists": {
+                            "playlist": [{ "id": "p1", "name": "clasica" }]
+                        }
+                    }
+                }),
+            ),
+            (
+                "getPlaylist",
+                json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "playlist": {
+                            "song": [{ "id": "p1-s1", "title": "One", "artist": "Singer" }]
+                        }
+                    }
+                }),
+            ),
+        ])
+        .await;
+        let state = test_state();
+        let request = parse(intent_payload_named(
+            "PlayPlaylistIntent",
+            json!({ "Playlist": { "name": "Playlist", "value": "clásica" } }),
+        ));
+
+        let value = serde_json::to_value(
+            handle_request(&request, &server.client(), &state, &test_config()).await,
+        )
+        .unwrap();
+
+        assert_eq!(
+            value["response"]["outputSpeech"]["text"],
+            "Reproduciendo la lista clasica."
+        );
+        assert_eq!(
+            value["response"]["directives"][0]["audioItem"]["stream"]["token"],
+            "track-p1-s1"
+        );
+    }
+
+    #[tokio::test]
+    async fn handle_play_playlist_matches_accented_stored_name() {
+        let server = MockServer::start(vec![
+            (
+                "getPlaylists",
+                json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "playlists": {
+                            "playlist": [{ "id": "p1", "name": "Clásicos" }]
+                        }
+                    }
+                }),
+            ),
+            (
+                "getPlaylist",
+                json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "playlist": {
+                            "song": [{ "id": "p1-s1", "title": "One", "artist": "Singer" }]
+                        }
+                    }
+                }),
+            ),
+        ])
+        .await;
+        let state = test_state();
+        let request = parse(intent_payload_named(
+            "PlayPlaylistIntent",
+            json!({ "Playlist": { "name": "Playlist", "value": "clasicos" } }),
+        ));
+
+        let value = serde_json::to_value(
+            handle_request(&request, &server.client(), &state, &test_config()).await,
+        )
+        .unwrap();
+
+        assert_eq!(
+            value["response"]["outputSpeech"]["text"],
+            "Reproduciendo la lista Clásicos."
+        );
+        assert_eq!(
+            value["response"]["directives"][0]["audioItem"]["stream"]["token"],
+            "track-p1-s1"
+        );
+    }
+
+    #[tokio::test]
+    async fn handle_play_playlist_does_not_collapse_ene() {
+        let server = MockServer::start(vec![
+            (
+                "getPlaylists",
+                json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "playlists": {
+                            "playlist": [
+                                { "id": "p1", "name": "anio" },
+                                { "id": "p2", "name": "año" }
+                            ]
+                        }
+                    }
+                }),
+            ),
+            (
+                "getPlaylist",
+                json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "playlist": {
+                            "song": [{ "id": "p2-s1", "title": "One", "artist": "Singer" }]
+                        }
+                    }
+                }),
+            ),
+        ])
+        .await;
+        let state = test_state();
+        let request = parse(intent_payload_named(
+            "PlayPlaylistIntent",
+            json!({ "Playlist": { "name": "Playlist", "value": "año" } }),
+        ));
+
+        let value = serde_json::to_value(
+            handle_request(&request, &server.client(), &state, &test_config()).await,
+        )
+        .unwrap();
+
+        assert_eq!(
+            value["response"]["outputSpeech"]["text"],
+            "Reproduciendo la lista año."
+        );
+        assert_eq!(
+            value["response"]["directives"][0]["audioItem"]["stream"]["token"],
+            "track-p2-s1"
+        );
+    }
+
+    #[tokio::test]
+    async fn handle_play_playlist_reports_no_match_without_directives() {
+        let server = MockServer::start(vec![(
+            "getPlaylists",
+            json!({
+                "subsonic-response": {
+                    "status": "ok",
+                    "playlists": {
+                        "playlist": [{ "id": "p1", "name": "Favoritas" }]
+                    }
+                }
+            }),
+        )])
+        .await;
+        let state = test_state();
+        let request = parse(intent_payload_named(
+            "PlayPlaylistIntent",
+            json!({ "Playlist": { "name": "Playlist", "value": "desconocida" } }),
+        ));
+
+        let value = serde_json::to_value(
+            handle_request(&request, &server.client(), &state, &test_config()).await,
+        )
+        .unwrap();
+
+        assert_eq!(
+            value["response"]["outputSpeech"]["text"],
+            "No he encontrado esa lista de reproducción."
+        );
+        assert!(value["response"]["directives"].is_null());
+    }
+
+    #[tokio::test]
+    async fn handle_play_playlist_strips_uppercase_prefixed_query() {
+        let server = MockServer::start(vec![
+            (
+                "getPlaylists",
+                json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "playlists": {
+                            "playlist": [{ "id": "p1", "name": "Favoritas" }]
+                        }
+                    }
+                }),
+            ),
+            (
+                "getPlaylist",
+                json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "playlist": {
+                            "song": [{ "id": "p1-s1", "title": "One", "artist": "Singer" }]
+                        }
+                    }
+                }),
+            ),
+        ])
+        .await;
+        let state = test_state();
+        let request = parse(intent_payload_named(
+            "PlayPlaylistIntent",
+            json!({
+                "Playlist": {
+                    "name": "Playlist",
+                    "value": "PON MÚSICA DE FAVORITAS"
+                }
+            }),
         ));
 
         let value = serde_json::to_value(

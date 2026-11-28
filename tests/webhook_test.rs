@@ -25,9 +25,14 @@ const CERT_URL: &str = "https://s3.amazonaws.com/echo.api/echo-api-cert.pem";
 
 fn test_config() -> Config {
     Config {
+        music_provider: alexa_navidrome_bridge::config::MusicProviderKind::Navidrome,
         navidrome_url: "http://127.0.0.1:1".into(),
         navidrome_user: "user".into(),
         navidrome_password: "password".into(),
+        jellyfin_url: None,
+        jellyfin_user: None,
+        jellyfin_password: None,
+        public_base_url: None,
         alexa_skill_id: None,
         port: 3000,
         skip_signature_verification: true,
@@ -306,4 +311,75 @@ fn model_declares_listing_intents() {
             "AMAZON intent {name} has {samples} samples"
         );
     }
+}
+
+#[test]
+fn model_declares_biblioteca_musical_invocation_name() {
+    let model: Value =
+        serde_json::from_str(include_str!("../interaction_model.json")).expect("valid model JSON");
+
+    assert_eq!(
+        model["interactionModel"]["languageModel"]["invocationName"],
+        "biblioteca musical"
+    );
+}
+
+#[test]
+fn model_declares_play_random_intent() {
+    let model: Value =
+        serde_json::from_str(include_str!("../interaction_model.json")).expect("valid model JSON");
+
+    let intents = model["interactionModel"]["languageModel"]["intents"]
+        .as_array()
+        .expect("intents array");
+
+    let names: Vec<&str> = intents
+        .iter()
+        .map(|i| i["name"].as_str().unwrap_or(""))
+        .collect();
+
+    assert!(
+        names.contains(&"PlayRandomIntent"),
+        "PlayRandomIntent missing from interaction model. Found: {names:?}"
+    );
+}
+
+#[test]
+fn model_declares_play_random_artist_intent() {
+    let model: Value =
+        serde_json::from_str(include_str!("../interaction_model.json")).expect("valid model JSON");
+
+    let intents = model["interactionModel"]["languageModel"]["intents"]
+        .as_array()
+        .expect("intents array");
+
+    let names: Vec<&str> = intents
+        .iter()
+        .map(|i| i["name"].as_str().unwrap_or(""))
+        .collect();
+
+    assert!(
+        names.contains(&"PlayRandomArtistIntent"),
+        "PlayRandomArtistIntent missing from interaction model. Found: {names:?}"
+    );
+}
+
+#[test]
+fn model_declares_play_random_playlist_intent() {
+    let model: Value =
+        serde_json::from_str(include_str!("../interaction_model.json")).expect("valid model JSON");
+
+    let intents = model["interactionModel"]["languageModel"]["intents"]
+        .as_array()
+        .expect("intents array");
+
+    let names: Vec<&str> = intents
+        .iter()
+        .map(|i| i["name"].as_str().unwrap_or(""))
+        .collect();
+
+    assert!(
+        names.contains(&"PlayRandomPlaylistIntent"),
+        "PlayRandomPlaylistIntent missing from interaction model. Found: {names:?}"
+    );
 }
