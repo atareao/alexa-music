@@ -857,7 +857,7 @@ pub async fn handle_play_playlist(
     info!(
         playlist_id = %playlist.id,
         playlist = %playlist.name,
-        song_count = ?playlist.songCount,
+        song_count = ?playlist.song_count,
         "loading playlist tracks"
     );
 
@@ -1014,7 +1014,7 @@ pub async fn handle_play_random_playlist(
     info!(
         playlist_id = %playlist.id,
         playlist = %playlist.name,
-        song_count = ?playlist.songCount,
+        song_count = ?playlist.song_count,
         "loading playlist tracks"
     );
 

@@ -8,6 +8,7 @@ pub mod alexa;
 pub mod app;
 pub mod config;
 pub mod middleware;
+pub mod provider;
 pub mod state;
 pub mod subsonic;
 

@@ -31,55 +31,7 @@ pub enum SubsonicError {
     MissingField(&'static str),
 }
 
-/// A single track.
-#[derive(Debug, Clone, Deserialize)]
-pub struct Song {
-    pub id: String,
-    pub title: String,
-    pub artist: String,
-    #[serde(default)]
-    pub album: Option<String>,
-    #[serde(default)]
-    pub duration: Option<i64>,
-}
-
-/// An album, optionally expanded with its tracks.
-#[derive(Debug, Clone, Deserialize)]
-pub struct Album {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub artist: Option<String>,
-    #[serde(default)]
-    pub song: Option<Vec<Song>>,
-}
-
-/// An artist summary returned by `search3`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct Artist {
-    pub id: String,
-    pub name: String,
-}
-
-/// A playlist summary returned by `getPlaylists`.
-// The Subsonic JSON key is `songCount`; keeping the field name identical
-// avoids a serde rename while mirroring the API contract exactly.
-#[allow(non_snake_case)]
-#[derive(Debug, Clone, Deserialize)]
-pub struct Playlist {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub songCount: Option<i64>,
-}
-
-/// Normalized result of a `search3` call.
-#[derive(Debug, Clone, Default)]
-pub struct Search3Result {
-    pub songs: Vec<Song>,
-    pub albums: Vec<Album>,
-    pub artists: Vec<Artist>,
-}
+pub use crate::provider::{Album, Artist, Playlist, SearchResult as Search3Result, Song};
 
 /// Envelope that wraps every Subsonic response.
 #[derive(Debug, Clone, Deserialize)]
@@ -722,7 +674,7 @@ mod tests {
                 .unwrap()
                 .playlist
                 .unwrap()[0]
-                .songCount,
+                .song_count,
             Some(7)
         );
         assert_eq!(
