@@ -22,9 +22,14 @@ mod tests {
 
     fn test_config() -> Config {
         Config {
+            music_provider: alexa_navidrome_bridge::config::MusicProviderKind::Navidrome,
             navidrome_url: "http://127.0.0.1:1".into(),
             navidrome_user: "user".into(),
             navidrome_password: "password".into(),
+            jellyfin_url: None,
+            jellyfin_user: None,
+            jellyfin_password: None,
+            public_base_url: None,
             alexa_skill_id: None,
             port: 3000,
             skip_signature_verification: true,
