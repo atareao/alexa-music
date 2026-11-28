@@ -31,7 +31,7 @@ pub enum SubsonicError {
     MissingField(&'static str),
 }
 
-pub use crate::provider::{Album, Artist, Playlist, SearchResult as Search3Result, Song};
+use crate::provider::{Album, Artist, Playlist, SearchResult as Search3Result, Song};
 
 /// Envelope that wraps every Subsonic response.
 #[derive(Debug, Clone, Deserialize)]

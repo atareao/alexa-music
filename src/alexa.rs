@@ -1,8 +1,8 @@
 //! Alexa Skills Kit request/response types and response constructors.
 
 use crate::config::Config;
+use crate::provider::{MusicProvider, SearchResult, Song};
 use crate::state::{peek_queue, set_queue, update_queue, AppState, PlaybackQueue};
-use crate::subsonic::{Search3Result, Song, SubsonicClient};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tracing::{debug, error, info, warn};
@@ -436,7 +436,7 @@ fn build_stop_response(speech: Option<&str>) -> AlexaResponse {
 fn start_queue(
     req: &AlexaRequest,
     tracks: &[Song],
-    client: &SubsonicClient,
+    client: &dyn MusicProvider,
     state: &AppState,
     confirmation: impl FnOnce(&Song) -> String,
     empty_message: &str,
@@ -479,7 +479,7 @@ fn start_queue(
 /// this function only logs the mismatch and returns an empty response.
 pub async fn handle_request(
     req: &AlexaRequest,
-    client: &SubsonicClient,
+    client: &dyn MusicProvider,
     state: &AppState,
     config: &Config,
 ) -> AlexaResponse {
@@ -585,8 +585,8 @@ pub fn handle_navigate_home() -> AlexaResponse {
 }
 
 /// Lists the first page of albums, keeping the pagination cursor in session.
-pub async fn handle_list_albums(client: &SubsonicClient) -> AlexaResponse {
-    match client.get_album_list(PAGE_SIZE, 0).await {
+pub async fn handle_list_albums(client: &dyn MusicProvider) -> AlexaResponse {
+    match client.list_albums(PAGE_SIZE, 0).await {
         Ok(albums) if albums.is_empty() => speak("No tengo álbumes en la biblioteca.", true),
         Ok(albums) => {
             let items: Vec<String> = albums.into_iter().map(|album| album.name).collect();
@@ -598,15 +598,15 @@ pub async fn handle_list_albums(client: &SubsonicClient) -> AlexaResponse {
             speak_with_session(&text, &next)
         }
         Err(err) => {
-            error!(error = %err, "getAlbumList2 failed");
+            error!(error = %err, "provider list albums failed");
             speak("No he podido consultar tus álbumes.", true)
         }
     }
 }
 
 /// Lists the first page of artists, keeping the pagination cursor in session.
-pub async fn handle_list_artists(client: &SubsonicClient) -> AlexaResponse {
-    match client.get_artists().await {
+pub async fn handle_list_artists(client: &dyn MusicProvider) -> AlexaResponse {
+    match client.list_artists().await {
         Ok(artists) if artists.is_empty() => speak("No tengo artistas en la biblioteca.", true),
         Ok(artists) => {
             let items: Vec<String> = artists.into_iter().map(|artist| artist.name).collect();
@@ -625,8 +625,8 @@ pub async fn handle_list_artists(client: &SubsonicClient) -> AlexaResponse {
 }
 
 /// Lists the first page of playlists, keeping the pagination cursor in session.
-pub async fn handle_list_playlists(client: &SubsonicClient) -> AlexaResponse {
-    match client.get_playlists().await {
+pub async fn handle_list_playlists(client: &dyn MusicProvider) -> AlexaResponse {
+    match client.list_playlists().await {
         Ok(playlists) if playlists.is_empty() => speak("No tengo listas de reproducción.", true),
         Ok(playlists) => {
             let items: Vec<String> = playlists
@@ -648,26 +648,26 @@ pub async fn handle_list_playlists(client: &SubsonicClient) -> AlexaResponse {
 }
 
 /// Re-reads the next page from Navidrome using the stored session cursor.
-pub async fn handle_more_listing(req: &AlexaRequest, client: &SubsonicClient) -> AlexaResponse {
+pub async fn handle_more_listing(req: &AlexaRequest, client: &dyn MusicProvider) -> AlexaResponse {
     let Some(cursor) = cursor_from_request(req) else {
         return speak("Dime primero qué quieres listar.", true);
     };
     let items: Vec<String> = match cursor.kind.as_str() {
-        "albums" => match client.get_album_list(cursor.offset + PAGE_SIZE, 0).await {
+        "albums" => match client.list_albums(cursor.offset + PAGE_SIZE, 0).await {
             Ok(albums) => albums.into_iter().map(|album| album.name).collect(),
             Err(err) => {
-                error!(error = %err, "getAlbumList2 failed");
+                error!(error = %err, "provider list albums failed");
                 return speak("No he podido consultar tus álbumes.", true);
             }
         },
-        "artists" => match client.get_artists().await {
+        "artists" => match client.list_artists().await {
             Ok(artists) => artists.into_iter().map(|artist| artist.name).collect(),
             Err(err) => {
                 error!(error = %err, "getArtists failed");
                 return speak("No he podido consultar tus artistas.", true);
             }
         },
-        "playlists" => match client.get_playlists().await {
+        "playlists" => match client.list_playlists().await {
             Ok(playlists) => playlists
                 .into_iter()
                 .map(|playlist| playlist.name)
@@ -742,7 +742,7 @@ fn normalize_for_playlist_search(value: &str) -> String {
 pub async fn handle_play_music(
     req: &AlexaRequest,
     slots: &HashMap<String, Slot>,
-    client: &SubsonicClient,
+    client: &dyn MusicProvider,
     state: &AppState,
 ) -> AlexaResponse {
     let Some(query) = slot_value(slots, "Query").or_else(|| slot_value(slots, "SearchQuery"))
@@ -755,10 +755,10 @@ pub async fn handle_play_music(
     };
 
     let search_query = sanitize_search_query(query);
-    let results = match client.search3(&search_query).await {
+    let results = match client.search(&search_query).await {
         Ok(results) => results,
         Err(err) => {
-            error!(error = %err, query, "search3 failed");
+            error!(error = %err, query, "provider search failed");
             return speak(
                 "No he podido buscar en tu biblioteca. Inténtalo de nuevo.",
                 true,
@@ -766,7 +766,7 @@ pub async fn handle_play_music(
         }
     };
 
-    let Search3Result {
+    let SearchResult {
         songs,
         albums,
         artists,
@@ -782,7 +782,7 @@ pub async fn handle_play_music(
             expanded_songs = album.song.as_ref().map_or(0, Vec::len),
             "loading album tracks"
         );
-        match client.get_album(&album.id).await {
+        match client.get_album_songs(&album.id).await {
             Ok(tracks) => tracks,
             Err(err) => {
                 error!(error = %err, album_id = %album.id, "getAlbum failed");
@@ -794,7 +794,7 @@ pub async fn handle_play_music(
         }
     } else if let Some(artist) = artists.first() {
         info!(artist_id = %artist.id, artist = %artist.name, "loading top songs");
-        match client.get_artist_top_songs(&artist.id).await {
+        match client.get_artist_songs(&artist.id).await {
             Ok(tracks) => tracks,
             Err(err) => {
                 error!(error = %err, artist_id = %artist.id, "getTopSongs failed");
@@ -826,7 +826,7 @@ pub async fn handle_play_music(
 pub async fn handle_play_playlist(
     req: &AlexaRequest,
     slots: &HashMap<String, Slot>,
-    client: &SubsonicClient,
+    client: &dyn MusicProvider,
     state: &AppState,
 ) -> AlexaResponse {
     let Some(query) = slot_value(slots, "Playlist") else {
@@ -834,7 +834,7 @@ pub async fn handle_play_playlist(
         return speak("No he entendido qué lista quieres escuchar.", true);
     };
 
-    let playlists = match client.get_playlists().await {
+    let playlists = match client.list_playlists().await {
         Ok(playlists) => playlists,
         Err(err) => {
             error!(error = %err, "getPlaylists failed");
@@ -861,7 +861,7 @@ pub async fn handle_play_playlist(
         "loading playlist tracks"
     );
 
-    let tracks = match client.get_playlist(&playlist.id).await {
+    let tracks = match client.get_playlist_songs(&playlist.id).await {
         Ok(tracks) => tracks,
         Err(err) => {
             error!(error = %err, playlist_id = %playlist.id, "getPlaylist failed");
@@ -888,10 +888,10 @@ pub async fn handle_play_playlist(
 /// Plays a random selection of songs from the library.
 pub async fn handle_play_random(
     req: &AlexaRequest,
-    client: &SubsonicClient,
+    client: &dyn MusicProvider,
     state: &AppState,
 ) -> AlexaResponse {
-    let tracks = match client.get_random_songs(50).await {
+    let tracks = match client.random_songs(50).await {
         Ok(tracks) => tracks,
         Err(err) => {
             error!(error = %err, "getRandomSongs failed");
@@ -924,7 +924,7 @@ pub async fn handle_play_random(
 pub async fn handle_play_random_artist(
     req: &AlexaRequest,
     slots: &HashMap<String, Slot>,
-    client: &SubsonicClient,
+    client: &dyn MusicProvider,
     state: &AppState,
 ) -> AlexaResponse {
     let Some(query) = slot_value(slots, "Artist") else {
@@ -933,10 +933,10 @@ pub async fn handle_play_random_artist(
     };
 
     let search_query = sanitize_search_query(query);
-    let results = match client.search3(&search_query).await {
+    let results = match client.search(&search_query).await {
         Ok(results) => results,
         Err(err) => {
-            error!(error = %err, query, "search3 failed");
+            error!(error = %err, query, "provider search failed");
             return speak(
                 "No he podido buscar en tu biblioteca. Inténtalo de nuevo.",
                 true,
@@ -983,7 +983,7 @@ pub async fn handle_play_random_artist(
 pub async fn handle_play_random_playlist(
     req: &AlexaRequest,
     slots: &HashMap<String, Slot>,
-    client: &SubsonicClient,
+    client: &dyn MusicProvider,
     state: &AppState,
 ) -> AlexaResponse {
     let Some(query) = slot_value(slots, "Playlist") else {
@@ -991,7 +991,7 @@ pub async fn handle_play_random_playlist(
         return speak("No he entendido qué playlist quieres escuchar.", true);
     };
 
-    let playlists = match client.get_playlists().await {
+    let playlists = match client.list_playlists().await {
         Ok(playlists) => playlists,
         Err(err) => {
             error!(error = %err, "getPlaylists failed");
@@ -1046,7 +1046,7 @@ pub async fn handle_play_random_playlist(
 pub async fn handle_next(
     req: &AlexaRequest,
     state: &AppState,
-    client: &SubsonicClient,
+    client: &dyn MusicProvider,
 ) -> AlexaResponse {
     let device = device_id_or_default(req);
     let mut advanced = false;
@@ -1076,7 +1076,7 @@ pub async fn handle_next(
 pub async fn handle_previous(
     req: &AlexaRequest,
     state: &AppState,
-    client: &SubsonicClient,
+    client: &dyn MusicProvider,
 ) -> AlexaResponse {
     let device = device_id_or_default(req);
     let mut moved = false;
@@ -1112,7 +1112,7 @@ pub fn handle_pause_stop_cancel() -> AlexaResponse {
 pub async fn handle_resume(
     req: &AlexaRequest,
     state: &AppState,
-    client: &SubsonicClient,
+    client: &dyn MusicProvider,
 ) -> AlexaResponse {
     let device = device_id_or_default(req);
     let queue = peek_queue(state, device);
@@ -1165,7 +1165,7 @@ pub async fn handle_shuffle(req: &AlexaRequest, state: &AppState, on: bool) -> A
 pub async fn handle_playback_nearly_finished(
     req: &AlexaRequest,
     state: &AppState,
-    client: &SubsonicClient,
+    client: &dyn MusicProvider,
 ) -> AlexaResponse {
     let RequestBody::PlaybackNearlyFinished(event) = &req.request else {
         warn!("nearly-finished handler called with the wrong request type");
@@ -1614,8 +1614,12 @@ mod tests {
                 .clone()
         }
 
-        fn client(&self) -> SubsonicClient {
-            SubsonicClient::new(self.base.clone(), "user".into(), "password".into())
+        fn client(&self) -> crate::provider::navidrome::NavidromeProvider {
+            crate::provider::navidrome::NavidromeProvider::new(
+                self.base.clone(),
+                "user".into(),
+                "password".into(),
+            )
         }
     }
 
@@ -1643,6 +1647,88 @@ mod tests {
             port: 3000,
             skip_signature_verification: true,
         }
+    }
+
+    struct FakeProvider;
+
+    #[async_trait::async_trait]
+    impl crate::provider::MusicProvider for FakeProvider {
+        async fn search(
+            &self,
+            _query: &str,
+        ) -> Result<crate::provider::SearchResult, crate::provider::ProviderError> {
+            Ok(crate::provider::SearchResult::default())
+        }
+
+        async fn list_albums(
+            &self,
+            _size: usize,
+            _offset: usize,
+        ) -> Result<Vec<crate::provider::Album>, crate::provider::ProviderError> {
+            Ok(vec![crate::provider::Album {
+                id: "fake-a1".into(),
+                name: "Fake Album".into(),
+                artist: None,
+                song: None,
+            }])
+        }
+
+        async fn list_artists(
+            &self,
+        ) -> Result<Vec<crate::provider::Artist>, crate::provider::ProviderError> {
+            Ok(Vec::new())
+        }
+
+        async fn list_playlists(
+            &self,
+        ) -> Result<Vec<crate::provider::Playlist>, crate::provider::ProviderError> {
+            Ok(Vec::new())
+        }
+
+        async fn get_album_songs(
+            &self,
+            _id: &str,
+        ) -> Result<Vec<crate::provider::Song>, crate::provider::ProviderError> {
+            Ok(Vec::new())
+        }
+
+        async fn get_artist_songs(
+            &self,
+            _id: &str,
+        ) -> Result<Vec<crate::provider::Song>, crate::provider::ProviderError> {
+            Ok(Vec::new())
+        }
+
+        async fn get_playlist_songs(
+            &self,
+            _id: &str,
+        ) -> Result<Vec<crate::provider::Song>, crate::provider::ProviderError> {
+            Ok(Vec::new())
+        }
+
+        async fn random_songs(
+            &self,
+            _size: usize,
+        ) -> Result<Vec<crate::provider::Song>, crate::provider::ProviderError> {
+            Ok(Vec::new())
+        }
+
+        fn stream_url(&self, _song_id: &str) -> String {
+            "https://fake.example/stream/s1".into()
+        }
+    }
+
+    #[tokio::test]
+    async fn handle_request_uses_the_music_provider_trait() {
+        let request = parse(intent_payload_named("ListAlbumsIntent", json!({})));
+
+        let response = handle_request(&request, &FakeProvider, &test_state(), &test_config()).await;
+        let value = serde_json::to_value(response).unwrap();
+
+        assert!(value["response"]["outputSpeech"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Fake Album"));
     }
 
     fn device_payload(request: Value) -> Value {

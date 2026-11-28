@@ -23,7 +23,6 @@ use crate::config::Config;
 use crate::middleware::{alexa_auth_headers, validate_alexa_headers, verify_signature};
 use crate::provider::{build_provider, MusicProvider, ProviderError};
 use crate::state::AppState;
-use crate::subsonic::SubsonicClient;
 
 /// Maximum request body size accepted for signature verification.
 pub const MAX_BODY_SIZE: usize = 1024 * 1024;
@@ -35,8 +34,6 @@ pub struct AppContext {
     pub config: Config,
     /// Provider selected by `MUSIC_PROVIDER`.
     pub provider: Arc<dyn MusicProvider>,
-    /// Client used by the legacy Alexa handlers to query Navidrome.
-    pub subsonic: SubsonicClient,
     /// Per-device playback queues.
     pub state: AppState,
 }
@@ -44,17 +41,11 @@ pub struct AppContext {
 /// Creates the shared dependencies from a loaded configuration.
 pub fn app_context(config: Config) -> AppContext {
     let provider = build_provider(&config).expect("validated provider configuration");
-    let subsonic = SubsonicClient::new(
-        config.navidrome_url.clone(),
-        config.navidrome_user.clone(),
-        config.navidrome_password.clone(),
-    );
     let state: AppState = Arc::new(RwLock::new(HashMap::new()));
 
     AppContext {
         config,
         provider,
-        subsonic,
         state,
     }
 }
@@ -159,7 +150,8 @@ pub async fn webhook_handler(
         return Err(StatusCode::UNAUTHORIZED);
     }
 
-    let response = alexa::handle_request(&req, &ctx.subsonic, &ctx.state, &ctx.config).await;
+    let response =
+        alexa::handle_request(&req, ctx.provider.as_ref(), &ctx.state, &ctx.config).await;
     Ok(Json(response))
 }
 
