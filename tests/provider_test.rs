@@ -161,6 +161,8 @@ struct RecordedRequest {
 enum MockMode {
     Normal,
     RejectFirstToken,
+    RejectAll,
+    ServerError,
 }
 
 struct MockJellyfin {
@@ -244,10 +246,13 @@ impl MockJellyfin {
                             })
                             .to_string(),
                         )
-                    } else if matches!(mode, MockMode::RejectFirstToken)
-                        && token.as_deref() == Some("TOKEN-1")
+                    } else if matches!(mode, MockMode::RejectAll)
+                        || (matches!(mode, MockMode::RejectFirstToken)
+                            && token.as_deref() == Some("TOKEN-1"))
                     {
                         (401, "{}".to_owned())
+                    } else if matches!(mode, MockMode::ServerError) {
+                        (500, "{}".to_owned())
                     } else if target.starts_with("/Playlists/") && target.contains("/Items") {
                         (
                             200,
@@ -263,7 +268,21 @@ impl MockJellyfin {
                             .to_string(),
                         )
                     } else if target.starts_with("/Items") {
-                        let body = if target.contains("includeItemTypes=Album") {
+                        let body = if target.contains("searchTerm=") {
+                            serde_json::json!({
+                                "Items": [
+                                    {
+                                        "Id": "s1",
+                                        "Name": "Song",
+                                        "Type": "Audio",
+                                        "AlbumArtist": "AA",
+                                        "RunTimeTicks": 10_000_000_i64,
+                                    },
+                                    { "Id": "a1", "Name": "Album", "Type": "MusicAlbum" },
+                                    { "Id": "ar1", "Name": "Artist", "Type": "MusicArtist" },
+                                ],
+                            })
+                        } else if target.contains("includeItemTypes=MusicAlbum") {
                             serde_json::json!({
                                 "Items": [{ "Id": "a1", "Name": "Album", "Type": "MusicAlbum", "AlbumArtist": "AA" }],
                             })
@@ -278,19 +297,7 @@ impl MockJellyfin {
                                 }],
                             })
                         } else {
-                            serde_json::json!({
-                                "Items": [
-                                    {
-                                        "Id": "s1",
-                                        "Name": "Song",
-                                        "Type": "Audio",
-                                        "AlbumArtist": "AA",
-                                        "RunTimeTicks": 10_000_000_i64,
-                                    },
-                                    { "Id": "a1", "Name": "Album", "Type": "MusicAlbum" },
-                                    { "Id": "ar1", "Name": "Artist", "Type": "MusicArtist" },
-                                ],
-                            })
+                            serde_json::json!({ "Items": [] })
                         };
                         (200, body.to_string())
                     } else if target.starts_with("/Artists") {
@@ -313,7 +320,12 @@ impl MockJellyfin {
                         (200, "{}".to_owned())
                     };
 
-                    let reason = if status == 200 { "OK" } else { "Unauthorized" };
+                    let reason = match status {
+                        200 => "OK",
+                        401 => "Unauthorized",
+                        500 => "Internal Server Error",
+                        _ => "OK",
+                    };
                     let response = format!(
                         "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                         body.len(),
@@ -370,6 +382,14 @@ async fn two_searches_share_one_cached_auth_token() {
         .filter(|request| request.target.starts_with("/Items"))
         .collect();
     assert_eq!(searches.len(), 2);
+    assert!(searches[0].target.contains("searchTerm=one"));
+    assert!(searches[1].target.contains("searchTerm=two"));
+    assert!(searches
+        .iter()
+        .all(|request| !request.target.contains("searchTerms=")));
+    assert!(searches.iter().all(|request| request
+        .target
+        .contains("includeItemTypes=Audio,MusicAlbum,MusicArtist")));
     assert!(searches
         .iter()
         .all(|request| request.token.as_deref() == Some("TOKEN-1")));
@@ -410,10 +430,11 @@ async fn list_albums_builds_paginated_items_query() {
         .find(|request| request.target.starts_with("/Items"))
         .expect("items request");
     for parameter in [
-        "includeItemTypes=Album",
+        "includeItemTypes=MusicAlbum",
         "startIndex=20",
         "limit=10",
         "recursive=true",
+        "sortBy=SortName",
     ] {
         assert!(request.target.contains(parameter), "missing {parameter}");
     }
@@ -491,7 +512,85 @@ async fn open_stream_sends_the_token_in_a_header() {
         .find(|request| request.target.starts_with("/Audio/s1/stream"))
         .expect("stream request");
     assert_eq!(request.token.as_deref(), Some("TOKEN-1"));
-    assert!(request.target.contains("static=true"));
+    assert!(!request.target.contains("static=true"));
+    assert!(request.target.contains("container=mp3"));
     assert!(request.target.contains("audioCodec=mp3"));
+    assert!(request.target.contains("audioBitRate=128000"));
+    assert!(request.target.contains("audioChannels=2"));
+    assert!(!request.target.contains("api_key"));
     assert!(!request.target.contains("token"));
+}
+
+#[tokio::test]
+async fn search_separates_songs_albums_and_artists() {
+    let server = MockJellyfin::start(MockMode::Normal).await;
+
+    let result = server.provider().search("music").await.expect("search");
+
+    assert_eq!(result.songs.len(), 1);
+    assert_eq!(result.songs[0].id, "s1");
+    assert_eq!(result.albums.len(), 1);
+    assert_eq!(result.albums[0].id, "a1");
+    assert_eq!(result.artists.len(), 1);
+    assert_eq!(result.artists[0].id, "ar1");
+}
+
+#[tokio::test]
+async fn concurrent_searches_share_a_single_login() {
+    let server = MockJellyfin::start(MockMode::Normal).await;
+    let provider = Arc::new(server.provider());
+    let mut tasks = Vec::new();
+
+    for index in 0..8 {
+        let provider = Arc::clone(&provider);
+        let query = format!("q{index}");
+        tasks.push(tokio::spawn(async move { provider.search(&query).await }));
+    }
+    for task in tasks {
+        let result = task.await.expect("join").expect("search");
+        assert_eq!(result.songs.len(), 1);
+    }
+
+    assert_eq!(server.auth_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn concurrent_unauthorized_responses_refresh_the_token_once() {
+    let server = MockJellyfin::start(MockMode::RejectFirstToken).await;
+    let provider = Arc::new(server.provider());
+    let mut tasks = Vec::new();
+
+    for index in 0..8 {
+        let provider = Arc::clone(&provider);
+        let query = format!("q{index}");
+        tasks.push(tokio::spawn(async move { provider.search(&query).await }));
+    }
+    for task in tasks {
+        let result = task.await.expect("join").expect("search");
+        assert_eq!(result.songs.len(), 1);
+    }
+
+    assert_eq!(server.auth_calls.load(Ordering::SeqCst), 2);
+    let refreshed_requests = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.token.as_deref() == Some("TOKEN-2"))
+        .count();
+    assert_eq!(refreshed_requests, 8);
+}
+
+#[tokio::test]
+async fn provider_errors_never_expose_credentials() {
+    for mode in [MockMode::ServerError, MockMode::RejectAll] {
+        let server = MockJellyfin::start(mode).await;
+        let error = server
+            .provider()
+            .search("music")
+            .await
+            .expect_err("provider error");
+        let message = format!("{error}");
+
+        assert!(!message.contains("secret"), "{message}");
+        assert!(!message.contains("TOKEN-"), "{message}");
+    }
 }

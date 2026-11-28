@@ -78,6 +78,11 @@
 - Los 13 handlers actuales (`list`, `more`, `play music`, `play playlist`, `play random`, `play random artist`, `play random playlist`, `next`, `previous`, `resume`, `playback nearly finished`, etc.) MUST funcionar con ambos adaptadores sin ramas específicas de proveedor fuera de `src/provider/`.
 
 #### Scenario: Misma respuesta con dos proveedores
-- GIVEN proveedores Navidrome y Jellyfin que devuelven el mismo dataset neutral
-- WHEN se envía el mismo `PlayPlaylistIntent`
-- THEN Alexa recibe el mismo `AudioPlayer.Play` y se encola el mismo número de canciones.
+- GIVEN el dataset neutral `{id: s1, title: One}, {id: s2, title: Two}` servido por Navidrome y por Jellyfin
+- WHEN se envía el mismo `PlayPlaylistIntent` ("favor") a ambos adaptadores
+- THEN Alexa recibe el mismo texto, el mismo `AudioPlayer.Play` (directive y token `track-s1`) y colas de la misma longitud (2 canciones).
+
+#### Scenario: Idempotencia del dataset entre proveedores
+- GIVEN `NavidromeProvider` y `JellyfinProvider` apuntando a mocks con el mismo dataset neutral
+- WHEN se reproduce la misma playlist en estados independientes
+- THEN `peek_queue` devuelve la misma lista de IDs en ambos casos y las URLs entregadas son válidas para cada proveedor.

@@ -16,10 +16,10 @@ Desde `v0.2.3` el bridge Alexa puede elegir el backend musical en tiempo de desp
 
 ## Cómo funciona
 
-1. Al arrancar, `app_context()` llama a `build_provider(&Config)` y guarda un `Arc<dyn MusicProvider>`.
+1. Al arrancar, `try_app_context()` llama a `build_provider(&Config)` y guarda un `Arc<dyn MusicProvider>`; `app_context()` es un wrapper para tests.
 2. Los handlers de Alexa solo conocen el trait: búsqueda, listados paginados, temas de álbum/artista/playlist, aleatorios y URL de stream.
 3. Con Navidrome, `stream_url` devuelve la URL firmada de siempre (`/rest/stream?...&format=mp3`).
-4. Con Jellyfin, `stream_url` devuelve `{PUBLIC_BASE_URL}/stream/{id}`. Esa ruta del bridge hace proxy autenticado a `/Audio/{id}/stream?static=true&audioCodec=mp3`, reenvía `Range` y cabeceras, y mantiene el token fuera de la URL pública.
+4. Con Jellyfin, `stream_url` devuelve `{PUBLIC_BASE_URL}/stream/{id}`. Esa ruta del bridge hace proxy autenticado a `/Audio/{id}/stream?container=mp3&audioCodec=mp3&audioBitRate=128000&audioChannels=2`, reenvía `Range` y cabeceras, y mantiene el token fuera de la URL pública.
 
 ## Variables de configuración
 
@@ -36,10 +36,10 @@ Una configuración incompleta falla antes de abrir el puerto con un `ConfigError
 ## Endpoints de Jellyfin usados
 
 - `POST /Users/AuthenticateByName` → `AccessToken` y `User.Id` (cacheados en memoria).
-- `GET /Items` con `searchTerms`, `includeItemTypes`, `sortBy`, `startIndex`, `limit`, `parentId` o `artistIds`.
+- `GET /Items` con `searchTerm`, `includeItemTypes` (`Audio,MusicAlbum,MusicArtist`), `sortBy`, `startIndex`, `limit`, `parentId` o `artistIds`.
 - `GET /Artists`, `GET /Playlists`, `GET /Playlists/{id}/Items`.
 - `GET /Items?sortBy=Random&includeItemTypes=Audio&recursive=true&limit=N` — Jellyfin 10.11/12 no expone `/Items/Random` en su OpenAPI.
-- `GET /Audio/{id}/stream?static=true&audioCodec=mp3` — solo desde el proxy `/stream/:id`, con `X-Emby-Token`.
+- `GET /Audio/{id}/stream?container=mp3&audioCodec=mp3&audioBitRate=128000&audioChannels=2` — solo desde el proxy `/stream/:id`, con `X-Emby-Token`. Sin `static=true` para que Jellyfin transcode a MP3.
 
 Todas las peticiones incluyen las cabeceras de cliente `X-Emby-Authorization` y, tras la autenticación, `X-Emby-Token`. Un 401 provoca reautenticación única y reintento.
 

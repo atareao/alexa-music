@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use alexa_navidrome_bridge::config::{Config, MusicProviderKind};
-use alexa_navidrome_bridge::{app_context, build_router};
+use alexa_navidrome_bridge::{app_context, build_router, try_app_context};
 use axum::body::{to_bytes, Body};
 use axum::http::header::{CONTENT_RANGE, CONTENT_TYPE, RANGE};
 use axum::http::{Request, StatusCode};
@@ -14,6 +14,7 @@ use tower::ServiceExt;
 enum MockReply {
     Audio,
     Missing,
+    ServerError,
 }
 
 #[derive(Debug, Clone)]
@@ -86,6 +87,8 @@ impl MockAudioServer {
                                 "application/json",
                                 r#"{"AccessToken":"TOKEN-1","User":{"Id":"user-1"}}"#.to_owned(),
                             )
+                        } else if matches!(reply, MockReply::ServerError) {
+                            (500, "application/json", "{}".to_owned())
                         } else if matches!(reply, MockReply::Missing) {
                             (404, "application/json", "{}".to_owned())
                         } else if range.is_some() {
@@ -96,7 +99,8 @@ impl MockAudioServer {
                     let reason = match status {
                         200 => "OK",
                         206 => "Partial Content",
-                        _ => "Not Found",
+                        404 => "Not Found",
+                        _ => "Internal Server Error",
                     };
                     let response = format!(
                         "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes 0-4/5\r\nConnection: close\r\n\r\n{}",
@@ -182,6 +186,11 @@ async fn jellyfin_stream_proxies_audio_with_authentication() {
     assert_eq!(request.token.as_deref(), Some("TOKEN-1"));
     assert!(!request.target.contains("api_key"));
     assert!(!request.target.contains("token"));
+    assert!(!request.target.contains("static=true"));
+    assert!(request.target.contains("container=mp3"));
+    assert!(request.target.contains("audioCodec=mp3"));
+    assert!(request.target.contains("audioBitRate=128000"));
+    assert!(request.target.contains("audioChannels=2"));
 }
 
 #[tokio::test]
@@ -200,6 +209,24 @@ async fn upstream_not_found_becomes_404() {
         .expect("response");
 
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn upstream_server_error_becomes_502() {
+    let server = MockAudioServer::start(MockReply::ServerError).await;
+    let app = build_router(app_context(jellyfin_config(&server.base)), false);
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/stream/s1")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
 }
 
 #[tokio::test]
@@ -261,4 +288,15 @@ async fn range_header_is_forwarded_to_jellyfin() {
         .find(|request| request.target.starts_with("/Audio/s1/stream"))
         .expect("stream request");
     assert_eq!(request.range.as_deref(), Some("bytes=0-3"));
+}
+
+#[test]
+fn try_app_context_rejects_incomplete_jellyfin_config() {
+    let config = Config {
+        music_provider: MusicProviderKind::Jellyfin,
+        jellyfin_password: None,
+        ..jellyfin_config("http://jf.internal")
+    };
+
+    assert!(try_app_context(config).is_err());
 }

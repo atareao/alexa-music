@@ -12,7 +12,9 @@ pub mod provider;
 pub mod state;
 pub mod subsonic;
 
-pub use app::{app_context, build_router, health, webhook_handler, AppContext, MAX_BODY_SIZE};
+pub use app::{
+    app_context, build_router, health, try_app_context, webhook_handler, AppContext, MAX_BODY_SIZE,
+};
 pub use config::Config;
 
 /// Initializes logging, loads configuration and serves the bridge until shutdown.
@@ -29,7 +31,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_env()?;
     let port = config.port;
     let skip_verification = config.skip_signature_verification;
-    let router = build_router(app_context(config), skip_verification);
+    let router = build_router(try_app_context(config)?, skip_verification);
 
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     tracing::info!(port, "listening for Alexa requests");

@@ -36,6 +36,26 @@ pub enum ConfigError {
     InvalidPublicBaseUrl(String),
 }
 
+/// Validates the public HTTPS bridge URL without credentials or extra parts.
+fn valid_public_base_url(raw: &str) -> bool {
+    let Some(authority) = raw.strip_prefix("https://") else {
+        return false;
+    };
+    // `Url::parse` accepts `https:///stream` as host `stream`; reject the
+    // empty authority explicitly instead.
+    if authority.is_empty() || authority.starts_with('/') {
+        return false;
+    }
+    reqwest::Url::parse(raw).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str().is_some_and(|host| !host.is_empty())
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
+}
+
 impl Config {
     /// Loads the configuration from the environment, applying defaults for
     /// optional variables (`PORT` = 3000, no Alexa skill ID, signature checks on).
@@ -94,8 +114,9 @@ impl Config {
                     getter("JELLYFIN_PASSWORD").ok_or(ConfigError::Missing("JELLYFIN_PASSWORD"))?;
                 let public_base_url =
                     getter("PUBLIC_BASE_URL").ok_or(ConfigError::Missing("PUBLIC_BASE_URL"))?;
-                if !public_base_url.starts_with("https://") {
-                    return Err(ConfigError::InvalidPublicBaseUrl(public_base_url));
+                if !valid_public_base_url(&public_base_url) {
+                    // Never echo the raw value: it may embed userinfo credentials.
+                    return Err(ConfigError::InvalidPublicBaseUrl("<redacted>".into()));
                 }
                 (
                     String::new(),
@@ -344,5 +365,41 @@ mod tests {
         let config = Config::from_env_source(source(&[("MUSIC_PROVIDER", "spotify")]));
 
         assert!(matches!(config, Err(ConfigError::InvalidProvider(_))));
+    }
+
+    #[test]
+    fn public_base_url_with_userinfo_is_rejected_and_redacted() {
+        let mut entries = jellyfin_required().to_vec();
+        entries[4] = ("PUBLIC_BASE_URL", "https://user:secret@alexa.example");
+
+        let config = Config::from_env_source(source(&entries));
+
+        match config {
+            Err(ConfigError::InvalidPublicBaseUrl(value)) => {
+                assert!(!value.contains("secret"));
+                assert!(!value.contains("user"));
+                assert!(!value.contains("alexa.example"));
+            }
+            other => panic!("unexpected config: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn public_base_url_with_query_fragment_or_no_host_is_rejected() {
+        for raw in [
+            "https://alexa.example/?api_key=abc",
+            "https://alexa.example/#fragment",
+            "https:///stream",
+        ] {
+            let mut entries = jellyfin_required().to_vec();
+            entries[4] = ("PUBLIC_BASE_URL", raw);
+
+            let config = Config::from_env_source(source(&entries));
+
+            assert!(
+                matches!(config, Err(ConfigError::InvalidPublicBaseUrl(_))),
+                "accepted {raw}"
+            );
+        }
     }
 }

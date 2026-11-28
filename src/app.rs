@@ -39,15 +39,30 @@ pub struct AppContext {
 }
 
 /// Creates the shared dependencies from a loaded configuration.
+///
+/// # Panics
+///
+/// Panics only when called with a configuration that `build_provider` rejects;
+/// production code should use [`try_app_context`] instead.
 pub fn app_context(config: Config) -> AppContext {
-    let provider = build_provider(&config).expect("validated provider configuration");
+    try_app_context(config).expect("validated provider configuration")
+}
+
+/// Fallible variant of [`app_context`], suitable for production startup.
+///
+/// # Errors
+///
+/// Returns [`ProviderError`] when the requested music provider is missing its
+/// configuration.
+pub fn try_app_context(config: Config) -> Result<AppContext, ProviderError> {
+    let provider = build_provider(&config)?;
     let state: AppState = Arc::new(RwLock::new(HashMap::new()));
 
-    AppContext {
+    Ok(AppContext {
         config,
         provider,
         state,
-    }
+    })
 }
 
 /// Builds the router used by both the binary and the integration tests.
