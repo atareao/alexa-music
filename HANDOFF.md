@@ -1,6 +1,7 @@
 # HANDOFF — Alexa-Navidrome Bridge
 
 ## Estado
+- Feature multi-proveedor (issue #57, `plans/PLAN-008.md`, change `music-provider-abstraction`): implementada en `feature/music-provider-abstraction`; HEAD `5f3cc4f`; 145 tests en verde (96+7+1+16+7+4+14); `cargo check`, `cargo clippy --all-targets -- -D warnings` y `cargo fmt -- --check` limpios; auditoría `@rust-reviewer` ✅ APROBADA. Pendiente: PR a `development`, release `v0.2.3` y deploy/verificación en co1.
 - Release/tag anotado `v0.2.2` sobre el commit de PR #53; imagen `ghcr.io/atareao/alexa-music:v0.2.2` desplegada en co1 y verificada el 28-11-2026: `/health` 200 y `/webhook` sin firma 401.
 - 110 tests en verde (85+7+4+14) tras el merge; `cargo check`, `cargo clippy --all-targets -- -D warnings` y `cargo fmt -- --check` limpios; auditoría ✅ APROBADA.
 - PR #43 y #45 **MERGED** en `development` (merge commits `b7b3f7e` y `32fdef2`); conflicto de `HANDOFF.md` resuelto en `af5ee45`. HEAD de `development` `88f07ca` (tras PR #53 y #54).
@@ -10,6 +11,7 @@
 - Binario Rust (Axum/Tokio) + `src/lib.rs` público; puente HTTPS Alexa ASK ↔ Navidrome Subsonic/OpenSubsonic.
 - Cola de reproducción en memoria por `deviceId` (`Arc<RwLock<HashMap>>`), sin BD externa; cursor de listados en `sessionAttributes.listing` (solo `kind` + `offset`, límite ~24 KB de Alexa).
 - Firma Alexa RSA verificada sobre el body crudo (preferencia `Signature-256`, fallback legacy SHA-1), con caché de certificados TTL 24h; `SKIP_SIGNATURE_VERIFICATION=false` en producción.
+- Proveedor musical seleccionable por `MUSIC_PROVIDER` (`Arc<dyn MusicProvider>`): adapters Navidrome (Subsonic) y Jellyfin (REST con token en cabecera), con proxy `/stream/:id` para no exponer credenciales a Alexa; Navidrome sigue siendo el default.
 
 ## Despliegue y verificación (co1)
 - Stack: `/home/lorenzo/docker/dockge/stacks/navidrome/compose.yaml`, servicio `alexabridge`; imagen actual `ghcr.io/atareao/alexa-music:v0.2.1` (`sha256:47482b9daf...`), Up (healthy). Backup previo al deploy `v0.2.0`: `compose.yaml.bak-pre-v020`. `navidrome` Up 4 days, mismo container ID y StartedAt → no fue reiniciado.

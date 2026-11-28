@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use axum::body::{to_bytes, Body};
-use axum::extract::{Request, State};
+use axum::extract::{Path, Request, State};
+use axum::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self as axum_middleware, Next};
 use axum::response::{IntoResponse, Response};
@@ -20,8 +21,8 @@ use tracing::warn;
 use crate::alexa::{self, AlexaRequest, AlexaResponse};
 use crate::config::Config;
 use crate::middleware::{alexa_auth_headers, validate_alexa_headers, verify_signature};
+use crate::provider::{build_provider, MusicProvider, ProviderError};
 use crate::state::AppState;
-use crate::subsonic::SubsonicClient;
 
 /// Maximum request body size accepted for signature verification.
 pub const MAX_BODY_SIZE: usize = 1024 * 1024;
@@ -31,26 +32,37 @@ pub const MAX_BODY_SIZE: usize = 1024 * 1024;
 pub struct AppContext {
     /// Loaded service configuration.
     pub config: Config,
-    /// Client used to query Navidrome.
-    pub subsonic: SubsonicClient,
+    /// Provider selected by `MUSIC_PROVIDER`.
+    pub provider: Arc<dyn MusicProvider>,
     /// Per-device playback queues.
     pub state: AppState,
 }
 
 /// Creates the shared dependencies from a loaded configuration.
+///
+/// # Panics
+///
+/// Panics only when called with a configuration that `build_provider` rejects;
+/// production code should use [`try_app_context`] instead.
 pub fn app_context(config: Config) -> AppContext {
-    let subsonic = SubsonicClient::new(
-        config.navidrome_url.clone(),
-        config.navidrome_user.clone(),
-        config.navidrome_password.clone(),
-    );
+    try_app_context(config).expect("validated provider configuration")
+}
+
+/// Fallible variant of [`app_context`], suitable for production startup.
+///
+/// # Errors
+///
+/// Returns [`ProviderError`] when the requested music provider is missing its
+/// configuration.
+pub fn try_app_context(config: Config) -> Result<AppContext, ProviderError> {
+    let provider = build_provider(&config)?;
     let state: AppState = Arc::new(RwLock::new(HashMap::new()));
 
-    AppContext {
+    Ok(AppContext {
         config,
-        subsonic,
+        provider,
         state,
-    }
+    })
 }
 
 /// Builds the router used by both the binary and the integration tests.
@@ -68,22 +80,25 @@ pub fn build_router(ctx: AppContext, skip_signature_verification: bool) -> Route
     Router::new()
         .route("/health", get(health))
         .route("/webhook", post(webhook_handler))
+        .route("/stream/:id", get(stream_handler))
         .layer(auth_layer)
         .with_state(ctx)
 }
 
 /// Rejects requests with invalid Alexa headers or signatures before handlers.
 ///
-/// `/health` is deliberately exempt so load balancers can probe the service.
-/// When crypto is enabled the body is read for signature verification and then
-/// restored so the `Json<AlexaRequest>` extractor can still consume it.
+/// `/health` and `/stream/:id` are deliberately exempt so load balancers can
+/// probe the service and Alexa's audio player can fetch audio without Alexa
+/// signature headers. When crypto is enabled the body is read for signature
+/// verification and then restored so the `Json<AlexaRequest>` extractor can
+/// still consume it.
 async fn verify_request(
     skip_verification: bool,
     client: &reqwest::Client,
     req: Request,
     next: Next,
 ) -> Response {
-    if req.uri().path() == "/health" {
+    if req.uri().path() == "/health" || req.uri().path().starts_with("/stream/") {
         return next.run(req).await;
     }
 
@@ -150,6 +165,44 @@ pub async fn webhook_handler(
         return Err(StatusCode::UNAUTHORIZED);
     }
 
-    let response = alexa::handle_request(&req, &ctx.subsonic, &ctx.state, &ctx.config).await;
+    let response =
+        alexa::handle_request(&req, ctx.provider.as_ref(), &ctx.state, &ctx.config).await;
     Ok(Json(response))
+}
+
+/// Proxies an authenticated audio stream from the active provider.
+async fn stream_handler(
+    State(ctx): State<AppContext>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let range = headers
+        .get(axum::http::header::RANGE)
+        .and_then(|value| value.to_str().ok());
+    let upstream = match ctx.provider.open_stream(&id, range).await {
+        Ok(response) => response,
+        Err(
+            ProviderError::NotConfigured(_)
+            | ProviderError::MissingField(_)
+            | ProviderError::NotFound(_),
+        ) => {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        Err(ProviderError::Upstream(_)) => {
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+    };
+
+    let status = upstream.status();
+    let mut builder = Response::builder().status(status);
+    for header in [CONTENT_TYPE, CONTENT_LENGTH, ACCEPT_RANGES, CONTENT_RANGE] {
+        if let Some(value) = upstream.headers().get(&header) {
+            builder = builder.header(header, value.clone());
+        }
+    }
+
+    match builder.body(Body::from_stream(upstream.bytes_stream())) {
+        Ok(response) => response,
+        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+    }
 }
