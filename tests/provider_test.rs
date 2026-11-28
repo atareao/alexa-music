@@ -479,7 +479,11 @@ fn stream_url_uses_public_base_without_secrets() {
 async fn open_stream_sends_the_token_in_a_header() {
     let server = MockJellyfin::start(MockMode::Normal).await;
 
-    let _ = server.provider().open_stream("s1").await.expect("response");
+    let _ = server
+        .provider()
+        .open_stream("s1", None)
+        .await
+        .expect("response");
 
     let request = server
         .requests()

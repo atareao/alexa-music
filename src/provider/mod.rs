@@ -64,6 +64,8 @@ pub enum ProviderError {
     Upstream(String),
     #[error("missing field in music provider response: {0}")]
     MissingField(&'static str),
+    #[error("music provider item not found: {0}")]
+    NotFound(&'static str),
     #[error("music provider is not configured: {0}")]
     NotConfigured(&'static str),
 }
@@ -89,6 +91,14 @@ pub trait MusicProvider: Send + Sync {
     async fn random_songs(&self, size: usize) -> Result<Vec<Song>, ProviderError>;
     /// Builds the URL used by Alexa to stream a song.
     fn stream_url(&self, song_id: &str) -> String;
+    /// Opens an authenticated upstream stream for Alexa's proxy route.
+    async fn open_stream(
+        &self,
+        _id: &str,
+        _range: Option<&str>,
+    ) -> Result<reqwest::Response, ProviderError> {
+        Err(ProviderError::NotConfigured("stream proxy"))
+    }
 }
 
 /// Builds the provider selected by [`Config`].

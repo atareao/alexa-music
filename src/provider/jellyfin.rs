@@ -100,12 +100,16 @@ impl JellyfinProvider {
     ///
     /// Returns [`ProviderError::Upstream`] when Jellyfin rejects the request,
     /// including after one reauthentication attempt.
-    pub async fn open_stream(&self, id: &str) -> Result<reqwest::Response, ProviderError> {
+    pub async fn open_stream(
+        &self,
+        id: &str,
+        range: Option<&str>,
+    ) -> Result<reqwest::Response, ProviderError> {
         let template = format!(
             "/Audio/{}/stream?static=true&audioCodec=mp3&userId={{userId}}",
             urlencoding::encode(id)
         );
-        self.get_response(&template).await
+        self.get_response(&template, range).await
     }
 
     fn cached_auth(&self) -> Result<Option<Auth>, ProviderError> {
@@ -177,14 +181,32 @@ impl JellyfinProvider {
         )
     }
 
-    async fn get_response(&self, template: &str) -> Result<reqwest::Response, ProviderError> {
+    fn authorized_request(
+        &self,
+        url: &str,
+        token: &str,
+        range: Option<&str>,
+    ) -> reqwest::RequestBuilder {
+        let mut request = self
+            .client
+            .get(url)
+            .header("X-Emby-Authorization", CLIENT_HEADER)
+            .header("X-Emby-Token", token);
+        if let Some(range) = range {
+            request = request.header(reqwest::header::RANGE, range);
+        }
+        request
+    }
+
+    async fn get_response(
+        &self,
+        template: &str,
+        range: Option<&str>,
+    ) -> Result<reqwest::Response, ProviderError> {
         let auth = self.auth().await?;
         let url = self.url_for(template, &auth.user_id);
         let response = self
-            .client
-            .get(&url)
-            .header("X-Emby-Authorization", CLIENT_HEADER)
-            .header("X-Emby-Token", &auth.token)
+            .authorized_request(&url, &auth.token, range)
             .send()
             .await
             .map_err(|_| ProviderError::Upstream("upstream request failed".into()))?;
@@ -193,31 +215,35 @@ impl JellyfinProvider {
             self.clear_auth()?;
             let refreshed = self.authenticate().await?;
             let url = self.url_for(template, &refreshed.user_id);
-            return self
-                .client
-                .get(&url)
-                .header("X-Emby-Authorization", CLIENT_HEADER)
-                .header("X-Emby-Token", &refreshed.token)
+            let retried = self
+                .authorized_request(&url, &refreshed.token, range)
                 .send()
                 .await
-                .and_then(reqwest::Response::error_for_status)
                 .map_err(|_| {
                     ProviderError::Upstream("upstream request failed after reauthentication".into())
-                });
+                })?;
+            return checked(retried);
         }
 
-        response
-            .error_for_status()
-            .map_err(|_| ProviderError::Upstream("upstream request failed".into()))
+        checked(response)
     }
 
     async fn get_json<T: DeserializeOwned>(&self, template: &str) -> Result<T, ProviderError> {
-        self.get_response(template)
+        self.get_response(template, None)
             .await?
             .json()
             .await
             .map_err(|_| ProviderError::Upstream("upstream response was invalid".into()))
     }
+}
+
+fn checked(response: reqwest::Response) -> Result<reqwest::Response, ProviderError> {
+    if response.status() == StatusCode::NOT_FOUND {
+        return Err(ProviderError::NotFound("song"));
+    }
+    response
+        .error_for_status()
+        .map_err(|_| ProviderError::Upstream("upstream request failed".into()))
 }
 
 fn map_song(item: BaseItemDto) -> Song {
@@ -344,5 +370,13 @@ impl MusicProvider for JellyfinProvider {
             self.public_base_url.trim_end_matches('/'),
             urlencoding::encode(song_id)
         )
+    }
+
+    async fn open_stream(
+        &self,
+        id: &str,
+        range: Option<&str>,
+    ) -> Result<reqwest::Response, ProviderError> {
+        JellyfinProvider::open_stream(self, id, range).await
     }
 }
