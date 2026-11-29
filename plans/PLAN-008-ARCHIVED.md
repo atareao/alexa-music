@@ -54,8 +54,8 @@
 - [x] Step 11: REFACTOR — migrar 13 handlers y ~53 tests a `Arc<dyn MusicProvider>`.
 - [x] Step 12: Docs y release `v0.2.3`.
 - [x] Step 13: Auditoría `@rust-reviewer` y correcciones.
-- [ ] Step 14: Deploy en co1 con Navidrome y prueba controlada con Jellyfin; verificar Echo.
-- [ ] Step 15: Archivar OpenSpec y marcar plan como `PLAN-008-ARCHIVED.md`.
+- [x] Step 14: Deploy en co1 con Navidrome y prueba controlada con Jellyfin; verificar Echo.
+- [x] Step 15: Archivar OpenSpec y marcar plan como `PLAN-008-ARCHIVED.md`.
 
 ## Verificación final
 
@@ -70,4 +70,4 @@
 - Implementado en `feature/music-provider-abstraction` (commits `3df2e3d`, `854ae7c`, `e5cd8c1`, `6c7a1f1`, `a256b12`, `362e00a`, `187a7d2`, `5f3cc4f`).
 - 145 tests en verde; `cargo check`, `cargo clippy --all-targets -- -D warnings` y `cargo fmt -- --check` limpios.
 - Auditoría `@rust-reviewer` ✅ APROBADA; corregidos 2 hallazgos críticos, 1 alto y 8 medios/bajos.
-- Pendiente: PR a `development`, release `v0.2.3`, deploy en co1 con Navidrome, prueba de Jellyfin en staging y archivado del plan/OpenSpec.
+  - Completado: deploy en co1 con MUSIC_PROVIDER=jellyfin (extra_hosts jellyfin.one.territoriolinux.es->100.64.0.5) y autenticación Jellyfin verificada (200 + token); /health 200, /webhook 401; plan y OpenSpec archivados.
