@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="alexa-music">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1220"/>
+      <stop offset="1" stop-color="#111c33"/>
+    </linearGradient>
+    <linearGradient id="brand" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6366f1"/>
+      <stop offset="1" stop-color="#22d3ee"/>
+    </linearGradient>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="6" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <rect x="0" y="0" width="256" height="256" rx="52" fill="url(#bg)"/>
+  <rect x="0.75" y="0.75" width="254.5" height="254.5" rx="51.25" fill="none"
+        stroke="#ffffff" stroke-opacity="0.06" stroke-width="1.5"/>
+
+  <g filter="url(#glow)">
+    <!-- Music note (doubled eighth note) -->
+    <g fill="url(#brand)">
+      <ellipse cx="86" cy="176" rx="23" ry="17" transform="rotate(-22 86 176)"/>
+      <ellipse cx="146" cy="164" rx="23" ry="17" transform="rotate(-22 146 164)"/>
+      <rect x="103" y="66" width="9" height="112" rx="4.5"/>
+      <rect x="163" y="54" width="9" height="112" rx="4.5"/>
+      <path d="M103 66 q34 10 69 -12 v22 q-35 22 -69 12 z"/>
+    </g>
+
+    <!-- Echo / sound-wave rings -->
+    <g fill="none" stroke="url(#brand)" stroke-width="7" stroke-linecap="round" opacity="0.95">
+      <path d="M196 96 a44 44 0 0 1 0 64"/>
+      <path d="M212 80 a68 68 0 0 1 0 96"/>
+    </g>
+  </g>
+</svg>

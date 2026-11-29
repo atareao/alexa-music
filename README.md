@@ -1,6 +1,8 @@
 <div align="center">
 
-# 🎵 alexa-music
+<img src="assets/logo.svg" width="128" height="128" alt="alexa-music logo">
+
+# alexa-music
 
 **Puente autoalojado entre tu asistente Alexa y tu biblioteca de música personal (Navidrome o Jellyfin).**
 
