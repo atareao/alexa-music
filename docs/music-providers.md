@@ -37,7 +37,8 @@ Una configuración incompleta falla antes de abrir el puerto con un `ConfigError
 
 - `POST /Users/AuthenticateByName` → `AccessToken` y `User.Id` (cacheados en memoria).
 - `GET /Items` con `searchTerm`, `includeItemTypes` (`Audio,MusicAlbum,MusicArtist`), `sortBy`, `startIndex`, `limit`, `parentId` o `artistIds`.
-- `GET /Artists`, `GET /Playlists`, `GET /Playlists/{id}/Items`.
+- `GET /Artists` (listado de artistas) y `GET /Playlists/{id}/Items` (temas de una lista).
+- `GET /Items?includeItemTypes=Playlist&recursive=true&userId={userId}` — listado de listas de reproducción. El número de temas llega en `ChildCount`. **Nota v0.2.4:** en Jellyfin 10.11.5 el endpoint `GET /Playlists?userId={userId}` devuelve **HTTP 405**, así que el adaptador usa `/Items` con `includeItemTypes=Playlist`.
 - `GET /Items?sortBy=Random&includeItemTypes=Audio&recursive=true&limit=N` — Jellyfin 10.11/12 no expone `/Items/Random` en su OpenAPI.
 - `GET /Audio/{id}/stream?container=mp3&audioCodec=mp3&audioBitRate=128000&audioChannels=2` — solo desde el proxy `/stream/:id`, con `X-Emby-Token`. Sin `static=true` para que Jellyfin transcode a MP3.
 
