@@ -70,7 +70,7 @@ struct PlaylistDto {
     #[serde(default)]
     name: String,
     #[serde(default)]
-    song_count: Option<i64>,
+    child_count: Option<i64>,
 }
 
 /// Talks to a Jellyfin server with a cached user token.
@@ -340,15 +340,16 @@ impl MusicProvider for JellyfinProvider {
     }
 
     async fn list_playlists(&self) -> Result<Vec<Playlist>, ProviderError> {
-        let response: ItemsResponse<PlaylistDto> =
-            self.get_json("/Playlists?userId={userId}").await?;
+        let response: ItemsResponse<PlaylistDto> = self
+            .get_json("/Items?includeItemTypes=Playlist&recursive=true&userId={userId}")
+            .await?;
         Ok(response
             .items
             .into_iter()
             .map(|item| Playlist {
                 id: item.id,
                 name: item.name,
-                song_count: item.song_count,
+                song_count: item.child_count,
             })
             .collect())
     }
