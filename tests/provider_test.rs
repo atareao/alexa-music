@@ -286,6 +286,17 @@ impl MockJellyfin {
                             serde_json::json!({
                                 "Items": [{ "Id": "a1", "Name": "Album", "Type": "MusicAlbum", "AlbumArtist": "AA" }],
                             })
+                        } else if target.contains("includeItemTypes=Playlist") {
+                            serde_json::json!({
+                                "Items": [{
+                                    "Id": "p1",
+                                    "Name": "Favoritas",
+                                    "Type": "Playlist",
+                                    "ChildCount": 7
+                                }],
+                                "TotalRecordCount": 1,
+                                "StartIndex": 0
+                            })
                         } else if target.contains("sortBy=Random") {
                             serde_json::json!({
                                 "Items": [{
@@ -477,6 +488,27 @@ async fn get_playlist_songs_requests_playlist_items_and_maps_dto() {
         .find(|request| request.target.starts_with("/Playlists/p1/Items"))
         .expect("playlist items request");
     assert!(request.target.contains("userId=user-1"));
+}
+
+#[tokio::test]
+async fn list_playlists_uses_items_endpoint_and_maps_child_count() {
+    let server = MockJellyfin::start(MockMode::Normal).await;
+
+    let playlists = server.provider().list_playlists().await.expect("playlists");
+
+    assert_eq!(playlists.len(), 1);
+    assert_eq!(playlists[0].id, "p1");
+    assert_eq!(playlists[0].name, "Favoritas");
+    assert_eq!(playlists[0].song_count, Some(7));
+
+    let request = server
+        .requests()
+        .into_iter()
+        .find(|request| request.target.starts_with("/Items"))
+        .expect("items request");
+    assert!(request.target.contains("includeItemTypes=Playlist"));
+    assert!(request.target.contains("recursive=true"));
+    assert!(!request.target.contains("/Playlists?"));
 }
 
 #[test]

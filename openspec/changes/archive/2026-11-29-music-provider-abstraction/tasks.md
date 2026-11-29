@@ -15,5 +15,5 @@
 - [x] 11. REFACTOR: migrar los 13 handlers y los ~53 tests a `Arc<dyn MusicProvider>`; eliminar reexports temporales.
 - [x] 12. Docs: `docs/music-providers.md`, actualizar `docs/deploy-co1.md` y `HANDOFF.md`.
 - [x] 13. Auditoría con `@rust-reviewer`; corregir hallazgos y repetir comandos. 145 tests en verde; ✅ APROBADA.
-- [ ] 14. Release `v0.2.3`, PR a `development` y `main`, deploy en co1 con `MUSIC_PROVIDER=navidrome`, verificar `/health`, `/webhook` 401 y Echo; después probar Jellyfin en entorno de staging.
-- [ ] 15. Archivar el change con `openspec archive music-provider-abstraction`.
+- [x] 14. Release `v0.2.3`, PR a `development` y `main`, deploy en co1 con `MUSIC_PROVIDER=navidrome`, verificar `/health`, `/webhook` 401 y Echo; después probar Jellyfin en entorno de staging.
+- [x] 15. Archivar el change con `openspec archive music-provider-abstraction`.
