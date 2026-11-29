@@ -1,7 +1,7 @@
 # Despliegue en co1 (Docker + Dockge)
 
 ## Qué es
-El puente Alexa↔Navidrome se despliega como un servicio más del stack `navidrome` en `co1`, usando la imagen publicada en GHCR. Estado final: **desplegado, healthy y verificado** con la imagen `v0.1.9`.
+El puente Alexa↔Navidrome se despliega como un servicio más del stack `navidrome` en `co1`, usando la imagen publicada en GHCR. Estado final: **desplegado, healthy y verificado** con la imagen `v0.2.4` (multi-proveedor, `MUSIC_PROVIDER=jellyfin`).
 
 ## Ficheros implicados (en co1)
 - `/home/lorenzo/docker/dockge/stacks/navidrome/compose.yaml` — servicio `alexabridge`, en el mismo stack que `navidrome`.
@@ -69,10 +69,12 @@ Verificación final realizada en co1 con `v0.1.9`: `/health` HTTP 200 con `{"sta
 - **Único pendiente:** confirmación auditiva en un Echo físico con la misma cuenta. El simulador web no reproduce audio, aunque los logs confirman `AudioPlayer.PlaybackStarted`.
 - Detalle de correcciones, modelo y PRs relacionados: `docs/alexa-signature-playlists.md`.
 
-## Multi-proveedor musical (v0.2.3, pendiente de deploy en co1)
+## Multi-proveedor musical (v0.2.3/v0.2.4, desplegado en co1 con Jellyfin)
 - Desde `v0.2.3` el proveedor se elige con `MUSIC_PROVIDER=navidrome|jellyfin`; el valor por defecto sigue siendo `navidrome`, por lo que el deploy actual de co1 no cambia su comportamiento.
 - Para usar Jellyfin 10.11/12 añadir también `JELLYFIN_URL`, `JELLYFIN_USER`, `JELLYFIN_PASSWORD` y `PUBLIC_BASE_URL=https://alexa.territoriolinux.es` (https, host, sin userinfo/query/fragment y path raíz `/`). Nunca copiar secretos al repo ni a esta doc.
 - Nueva ruta pública `GET /stream/:id`: el bridge hace proxy autenticado a Jellyfin y mantiene el token fuera de la URL que recibe Alexa. Está exenta de la firma Alexa; `/webhook` mantiene la verificación RSA con `SKIP_SIGNATURE_VERIFICATION=false`.
 - Verificación tras el deploy: `/health` → `{"status":"ok"}`, POST sin firma a `/webhook` → 401, y reproducción real en Echo con `MUSIC_PROVIDER=navidrome`. Para Jellyfin, repetir en staging y revisar que las URLs de audio empiecen por `https://alexa.territoriolinux.es/stream/`.
 - Rollback: volver a `MUSIC_PROVIDER=navidrome` y recrear `alexabridge`. No hay migración de datos ni cambios en `interaction_model.json`.
+- **Deploy en co1 (29-11-2026):** `v0.2.4` con `MUSIC_PROVIDER=jellyfin`, `JELLYFIN_URL=https://jellyfin.one.territoriolinux.es` y `extra_hosts jellyfin.one.territoriolinux.es:100.64.0.5` (Tailnet del host `one`). Verificado: `/health` 200, `/webhook` sin firma 401, `GET /stream/:id` 200 `audio/mpeg`, y `ListPlaylistsIntent`/`PlayPlaylistIntent`/`PlayRandomPlaylistIntent` contra Jellyfin real.
+- **v0.2.4** corrige `list_playlists`: Jellyfin 10.11.5 devuelve 405 en `GET /Playlists?userId=`; ahora usa `GET /Items?includeItemTypes=Playlist&recursive=true&userId=` y mapea `ChildCount`→`song_count`.
 - Detalle completo en `docs/music-providers.md`.
